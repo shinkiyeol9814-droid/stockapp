@@ -93,9 +93,28 @@ def _rec(rm: dict, table: str, rid: str) -> dict:
     return v.get("value", v)        # 응답이 value를 한 번 더 감싸는 경우가 있다
 
 
+# ── 노션 매칭 키 ────────────────────────────────────────────────────────────
+# ⚠️ 상장명 끝에 괄호 꼬리가 붙는 종목이 있다 — 공백만 빼서는 노션과 안 붙는다.
+# 2026-11-29 "인제니아 연결 안된다" 제보. 상장명이 `인제니아테라퓨틱스(Reg.S)`
+# (950260, 외국주권 Reg.S)인데 노션 행 제목은 뉴스·검색과 같은 `인제니아테라퓨틱스`라
+# 등급 칸만 혼자 비어 있었다. 종목명 네이버 링크는 **코드로** 가므로 멀쩡했다(실측).
+# 종목목록 2,879개 중 괄호가 든 이름은 **셋뿐**이고(CJ4우(전환)·DL이앤씨2우(전환)·
+# 위 종목) 나머지 둘은 우선주라, 꼬리를 떼도 다른 회사로 번질 여지가 없다.
+# 그래도 꼬리 뗀 이름은 **예비 키**로만 쓴다 — 제목이 정확히 같은 행이 늘 이긴다.
+_NAME_TAIL = re.compile(r"\([^()]*\)$")
+
+
+def notion_match_keys(name) -> list:
+    """노션에 물어볼 키 — 공백 뺀 이름, 그다음 끝 괄호를 뗀 이름."""
+    k = "".join(str(name).split())
+    bare = _NAME_TAIL.sub("", k)
+    return [k, bare] if bare and bare != k else [k]
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def notion_db_index() -> dict:
     """{공백 뺀 종목명: (행 페이지 주소, 등급|"")} — 게시된 기업분석 DB의 모든 행.
+    괄호 꼬리를 뗀 이름도 예비 키로 같이 넣는다(notion_match_keys 머리말).
     시크릿이 없으면 {}. 네트워크·응답 오류는 예외로(빈 결과를 10분 붙잡지 않게)."""
     ids = _notion_ids(_secret("NOTION_EMBED_URL"))
     if not ids:
@@ -128,7 +147,12 @@ def notion_db_index() -> dict:
         props = _rec(rm, "block", rid).get("properties", {})
         name = re.sub(r"\s+", "", text(props.get("title")))
         if name:
-            out[name] = (f"{ws}/{rid.replace('-', '')}", text(props.get(grade_key)) if grade_key else "")
+            row = (f"{ws}/{rid.replace('-', '')}", text(props.get(grade_key)) if grade_key else "")
+            out[name] = row
+            # 노션 제목에 괄호 꼬리가 붙어 있는 경우의 예비 키(위 notion_match_keys와 반대 방향).
+            # setdefault라 제목이 그대로인 행을 덮지 않는다.
+            for k in notion_match_keys(name)[1:]:
+                out.setdefault(k, row)
     return out
 
 
@@ -159,7 +183,7 @@ def notion_grade_links(names, width_px: int = 75) -> list:
     m = notion_grade_map()
     out = []
     for n in names:
-        hit = m.get("".join(str(n).split()))
+        hit = next((m[k] for k in notion_match_keys(n) if k in m), None)
         # 등급이 비어 있어도 링크는 살린다 — 정규식이 안 걸리면 URL이 통째로 보인다.
         out.append(f"{hit[0]}#{pad_tap_target(hit[1] or '노션', width_px)}" if hit else "")
     return out

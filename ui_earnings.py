@@ -11,7 +11,7 @@ import earnings_store
 from earnings_store import available_quarters, load_quarter
 from ui_mobile import disable_keyboard
 from ui_common import naver_link as _naver_link
-from ui_company import notion_grade_map, clear_notion_cache
+from ui_company import notion_grade_map, clear_notion_cache, notion_match_keys
 
 BASE_DIR = Path(__file__).parent
 FAVORITES_FILE = "data/earnings/favorites.json"
@@ -409,7 +409,8 @@ def render_earnings_menu():
                          f"border-bottom:1px dotted #bbb;'>{name_html}</a>")
 
         # 노션 기업분석 DB에 있으면 등급 알약 — 표의 '노션' 열과 같은 것(2026-11-14 요청).
-        hit = notion.get("".join(_listing_name(corp_name, code).split()))
+        # 상장명 끝의 괄호 꼬리(인제니아테라퓨틱스(Reg.S))까지 받아 준다 — ui_company.notion_match_keys.
+        hit = next((notion[k] for k in notion_match_keys(_listing_name(corp_name, code)) if k in notion), None)
         grade_html = ""
         if hit:
             grade_html = (
