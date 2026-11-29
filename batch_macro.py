@@ -27,6 +27,9 @@ _SP500_CACHE   = os.path.join(_MACRO_DIR, "sp500_val.json")
 _INFLATION_CACHE = os.path.join(_MACRO_DIR, "us_inflation.json")
 _CREDIT_CACHE    = os.path.join(_MACRO_DIR, "us_credit.json")
 _COMPARE_DIR     = os.path.join(_MACRO_DIR, "compare")
+# 태양광 주간 스팟 — 한 번 긁어 모듈·폴리실리콘 둘을 같이 쓴다(pv_source 머리말).
+_PV_MODULE_CACHE = os.path.join(_MACRO_DIR, "pv_module_cache.json")
+_PV_POLY_CACHE   = os.path.join(_MACRO_DIR, "pv_poly_cache.json")
 
 # 미국 연방부채는 스크래핑이 아니라 재무부 공식 API로 받는다 — 키가 필요 없고
 # 1993년부터 일별 전체 이력이 나온다. 그래서 리튬/DRAM처럼 "오늘 값만 긁어
@@ -157,6 +160,55 @@ def update_lithium() -> bool:
     raw.append([ts, price])
     _save(_LITHIUM_CACHE, raw)
     return True
+
+
+def update_pv() -> dict:
+    """
+    태양광 주간 스팟(모듈 USD/Wp · 폴리실리콘 USD/kg)을 **페이지가 말하는 값의 날짜**로 저장.
+
+    ⚠️ 긁은 날(KST)로 찍지 말 것. PVinsights는 각 섹션에 `Last Update: YYYY-MM-DD`를
+    달아 주므로, 리튬에서 모든 점이 하루 밀렸던 사고(lithium_source 머리말)를 애초에
+    겪을 필요가 없다. 주간이라 값이 안 바뀐 날은 점을 만들지 않는다(_append_if_new와 같은 규칙).
+
+    한 번 긁어 둘 다 쓴다 — 같은 페이지의 다른 섹션이라 요청이 늘지 않는다.
+    """
+    out = {"pv_module": False, "pv_poly": False}
+    try:
+        import pv_source
+        spot = pv_source.fetch_spot(timeout=20)
+    except Exception as e:
+        _warn(f"태양광 스팟(PVinsights) 실패: {type(e).__name__}: {e}")
+        _mark_fail("태양광 스팟(PVinsights)", f"{type(e).__name__}: {e}")
+        return out
+
+    # ⚠️ 200이 왔는데 **둘 다 못 읽은** 경우를 예외와 똑같이 취급한다.
+    # 표 구조나 품목명이 바뀌면 예외가 안 나고 값만 None으로 와서, 날짜만 보는
+    # 점검으로는 허용 일수(아래 _FRESHNESS)를 다 쓸 때까지 아무도 모른다 —
+    # DRAM 정규식이 조용히 깨지는 것과 같은 함정이다. 하나만 None인 건 그 섹션이
+    # 회원 전용으로 바뀐 것일 수 있어 경고로 그친다.
+    if spot.get("module") is None and spot.get("poly") is None:
+        msg = "페이지는 받았는데 모듈·폴리실리콘 둘 다 못 읽었습니다 (표 구조/품목명 변경?)"
+        _warn(f"태양광 스팟(PVinsights): {msg}")
+        _mark_fail("태양광 스팟(PVinsights)", msg)
+        return out
+    _mark_fail("태양광 스팟(PVinsights)", None)
+
+    for key, cache, path_key in (("module", _PV_MODULE_CACHE, "pv_module"),
+                                 ("poly", _PV_POLY_CACHE, "pv_poly")):
+        price, when = spot.get(key), spot.get(f"{key}_date")
+        if price is None or when is None:
+            print(f"[batch_macro] 태양광 {key}: 값 또는 날짜 없음 — 건너뜀")
+            continue
+        ts = _date_to_ms(when)
+        raw = _load(cache)
+        if raw and raw[-1][0] >= ts:
+            continue      # 그 날짜 값이 이미 있다 (같은 주 재실행)
+        if raw and price == raw[-1][1]:
+            continue      # 소스가 같은 값을 다시 낸 주 — 새 점을 만들지 않는다
+        raw.append([ts, price])
+        _save(cache, raw)
+        out[path_key] = True
+    return out
 
 
 def _fetch_dramexchange(pattern: str) -> float | None:
@@ -724,6 +776,12 @@ _FRESHNESS = [
     ("DRAM 스팟(DDR5)",     _DRAM_CACHE,      12),
     ("DDR4 스팟",           _DDR4_CACHE,      12),
     ("리튬(TE)",            _LITHIUM_CACHE,   12),   # 중국 연휴가 길다
+    # 주간 소스(주 1회) + '값이 같으면 점을 안 찍는다'가 겹쳐 멈춤이 길다. 그래서 아주
+    # 넉넉하게 잡는다 — **이쪽은 이 날짜 점검이 주력 방어선이 아니다.** 스크래핑이 죽거나
+    # 표가 바뀌어 둘 다 못 읽으면 update_pv가 _mark_fail로 **즉시** 빨간불을 낸다.
+    # 여기 날짜 점검은 "소스 자체가 말도 안 되게 오래 멈췄다"만 잡으면 된다.
+    ("태양광 모듈",          _PV_MODULE_CACHE, 70),
+    ("폴리실리콘(PV)",       _PV_POLY_CACHE,   70),
     ("시장 지표(야후)",      _MARKET_CACHE,     6),
     ("공포·탐욕 지수",       _FNG_CACHE,        6),
     ("미국 연방부채",        _USDEBT_CACHE,     7),
@@ -898,6 +956,7 @@ if __name__ == "__main__":
         updated["lithium"] = update_lithium()
         updated["dram"] = _append_if_new(_DRAM_CACHE, fetch_dram_price())
         updated["ddr4"] = _append_if_new(_DDR4_CACHE, fetch_ddr4_price())
+        updated.update(update_pv())
         updated["inflation"] = _merge_market(_INFLATION_CACHE, fetch_us_inflation(),
                                              _INFLATION_KEEP_DAYS)
 

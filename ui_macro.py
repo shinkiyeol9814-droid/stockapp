@@ -16,6 +16,7 @@ import urllib.parse
 
 import kofia_flow
 import lithium_source
+import pv_source
 import collected_at
 from ui_common import (page_header, section_title, section_title_select,
                        run_with_progress)
@@ -31,6 +32,8 @@ _SP500_CACHE   = os.path.join(_MACRO_DIR, "sp500_val.json")
 _INFLATION_CACHE = os.path.join(_MACRO_DIR, "us_inflation.json")
 _CREDIT_CACHE    = os.path.join(_MACRO_DIR, "us_credit.json")
 _COMPARE_DIR     = os.path.join(_MACRO_DIR, "compare")
+_PV_MODULE_CACHE = os.path.join(_MACRO_DIR, "pv_module_cache.json")
+_PV_POLY_CACHE   = os.path.join(_MACRO_DIR, "pv_poly_cache.json")
 
 _USDEBT_API = (
     "https://api.fiscaldata.treasury.gov/services/api/fiscal_service"
@@ -57,6 +60,13 @@ MARKET_ITEMS = [
     # 24시간 거래라 "전일"은 야후의 직전 UTC 자정 종가 기준이다.
     ("비트코인",        "BTC-USD",   "$",    ",.0f", 1),
     ("공포·탐욕 지수",   "_FNG_",     "점",   ".0f", 1),
+    # 💡 태양광 둘은 **나란히 붙여** 맨 끝 줄에 둔다 — DDR5/DDR4와 같은 이유로,
+    # 중간에 끼우면 짝이 줄바꿈으로 갈라진다. 마침 13개라 끝 줄이 한 칸만 차 있었다.
+    # 모듈(한화솔루션)과 폴리실리콘(OCI홀딩스)은 같은 체인의 아래·위라 붙어 있어야
+    # "원재료가 빠지는데 완제품도 같이 빠지나"가 한눈에 읽힌다. 주간 스팟이고
+    # 값의 날짜는 소스가 준다 — pv_source 머리말.
+    ("태양광 모듈",     "_PVMOD_",   "$/W",  ",.3f", 1),
+    ("폴리실리콘",      "_PVPOLY_",  "$/kg", ",.2f", 1),
 ]
 
 # 카드 밑에 최신 뉴스 헤드라인 1건을 붙일 티커 → (검색어, 제목 필수 키워드).
@@ -96,8 +106,17 @@ _NEWS_QUERY = {
     #    DDR5와 같은 모양으로 맞추면 7일치 안에서 걸린다(실측 36시간).
     "_DDR4_":    ("DDR4 D램 가격", ("DDR4", "D램", "디램")),
     "BTC-USD":   ("비트코인", ("비트코인", "BTC")),
+    # 💡 '모듈' 한 낱말은 키워드로 쓰지 않는다 — 메모리 모듈·카메라 모듈 기사가 걸린다.
+    #    폴리실리콘은 제목에 그 말이 안 나오는 주가 있어 '태양광'을 같이 받는다(DDR4가
+    #    7일치에 제목 0건이라 한 달 묵은 기사를 박았던 것과 같은 함정). 두 카드가 같은
+    #    기사를 집으면 위 카드(모듈)가 가져가고 아래는 다음 후보로 넘어간다.
+    "_PVMOD_":   ("태양광 모듈 가격", ("태양광",)),
+    "_PVPOLY_":  ("폴리실리콘 가격", ("폴리실리콘", "태양광")),
 }
 _NEWS_RECENT = " when:7d"
+
+# 카드 티커 → pv_source가 쓰는 키
+_PV_KEY = {"_PVMOD_": "module", "_PVPOLY_": "poly"}
 
 
 def _news_age(dt, now) -> str:
@@ -265,6 +284,9 @@ _UPD_TIP = {
             "KST 08:00(화~토) 배치가 받습니다 — 그래서 보통 전전날 날짜입니다.",
     "dram": "DRAMeXchange 현물 평균가. 화면을 열 때 확인(1시간 재사용)하고 평일 18:00 배치가 쌓습니다. "
             "대만 영업일에만 바뀌고, 값이 그대로면 새 점을 찍지 않아 'OO 이후 무변동'으로 적습니다.",
+    "pv": "PVinsights 주간 스팟(모듈 USD/W·폴리실리콘 USD/kg). 화면을 열 때 확인(1시간 재사용)하고 "
+          "평일 18:00 배치가 쌓습니다. 원천이 주 1회(보통 수요일) 갱신하고 값이 그대로면 새 점을 "
+          "찍지 않아, 며칠씩 'OO 이후 무변동'으로 적히는 것이 정상입니다.",
     "fng": "CNN Fear & Greed. 미국 장중에 바뀝니다. 화면을 열 때 받고, KST 08:00·18:00 배치가 일별 값을 쌓습니다.",
     "kofia": "금융투자협회 통계(공공데이터포털 중계). 원천이 2~3영업일 늦게 공개됩니다 — 앱 문제가 아닙니다. "
              "화면을 열 때 받습니다.",
@@ -880,6 +902,52 @@ def _get_ddr4_price_history(period: str = "1y") -> pd.DataFrame | None:
                 # 값이 달라졌을 때만 새 점으로 인정한다.
                 if raw[-1][0] < today_ms and current_price != raw[-1][1]:
                     raw.append([today_ms, current_price])
+        except Exception:
+            pass
+
+        df = pd.DataFrame(raw, columns=["ts", "price"])
+        df["date"] = pd.to_datetime(df["ts"], unit="ms")
+        df = df.set_index("date").drop(columns=["ts"])
+
+        cutoff_days = _PERIOD_DAYS.get(period, 365)
+        cutoff = pd.Timestamp.now() - pd.Timedelta(days=cutoff_days)
+        df = df[df.index >= cutoff]
+        return df if not df.empty else None
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _pv_spot() -> dict:
+    """PVinsights 주간 스팟 — 모듈·폴리실리콘 두 카드가 같은 한 번을 나눠 쓴다.
+    DRAMeXchange와 같은 이유로 한 번만 긁는다(기간·품목마다 따로 받으면 같은 페이지를
+    네 번 받게 된다). 실패는 예외로 — 빈 결과를 한 시간 붙잡지 않게."""
+    return pv_source.fetch_spot(timeout=12)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _get_pv_history(which: str, period: str = "1y") -> pd.DataFrame | None:
+    """태양광 스팟 (which='module' USD/Wp · 'poly' USD/kg) — 캐시 파일 + 현재가 스크래핑."""
+    path = _PV_MODULE_CACHE if which == "module" else _PV_POLY_CACHE
+    try:
+        with open(path, "r") as f:
+            raw = json.load(f)
+        if not raw:
+            return None
+
+        try:
+            spot = _pv_spot()
+            price, when = spot.get(which), spot.get(f"{which}_date")
+            if price is not None and when is not None:
+                # 💡 오늘로 찍지 않는다 — PVinsights가 각 섹션에 값의 날짜를 달아 준다.
+                #    긁은 날로 찍었다가 299점이 통째로 하루 밀렸던 리튬 사고(lithium_source)를
+                #    여기서는 애초에 겪을 이유가 없다.
+                ts = int(datetime(when.year, when.month, when.day,
+                                  tzinfo=timezone.utc).timestamp() * 1000)
+                # 주간이라 같은 값이 며칠 더 긁힌다 — 그걸 새 점으로 덧붙이면
+                # "전일대비 0.00%"가 되어 마지막 실제 변동이 묻힌다(DRAM과 같은 규칙).
+                if raw[-1][0] < ts and price != raw[-1][1]:
+                    raw.append([ts, price])
         except Exception:
             pass
 
@@ -2611,7 +2679,9 @@ def render_macro():
         _get_lithium_price_history.clear()
         _get_dram_price_history.clear()
         _get_ddr4_price_history.clear()
+        _get_pv_history.clear()
         _dramexchange_spot.clear()
+        _pv_spot.clear()
         _te_lithium_now.clear()
         _get_commodity_news.clear()
         _get_index_valuation.clear()
@@ -2653,6 +2723,8 @@ def render_macro():
             return nm, _get_dram_price_history(period)
         elif tk == "_DDR4_":
             return nm, _get_ddr4_price_history(period)
+        elif tk in ("_PVMOD_", "_PVPOLY_"):
+            return nm, _get_pv_history(_PV_KEY[tk], period)
         elif tk == "_USDEBT_":
             return nm, _get_us_debt_history(period)
         elif tk == "_FNG_":
@@ -2673,6 +2745,8 @@ def render_macro():
             return nm, _get_dram_price_history("max")
         elif tk == "_DDR4_":
             return nm, _get_ddr4_price_history("max")
+        elif tk in ("_PVMOD_", "_PVPOLY_"):
+            return nm, _get_pv_history(_PV_KEY[tk], "max")
         elif tk == "_USDEBT_":
             return nm, _get_us_debt_history("max")
         elif tk == "_FNG_":
@@ -2812,7 +2886,19 @@ def render_macro():
                             spot_at = _dramexchange_spot().get("at")
                         except Exception:
                             spot_at = None
+                    elif ticker in ("_PVMOD_", "_PVPOLY_"):
+                        # 주간 소스라 '무변동' 구간이 DRAM보다 훨씬 길다 — 긁은 시각이
+                        # 없으면 몇 주 묵은 날짜만 떠서 수집이 죽은 것처럼 읽힌다.
+                        try:
+                            spot_at = _pv_spot().get("at")
+                        except Exception:
+                            spot_at = None
                 chg_p = (last / prev - 1) * 100 if prev else 0
+                # ⚠️ 주간 소스에 '전일'이라 적으면 거짓말이 된다. 태양광은 점 사이가
+                #    몇 주라 실측으로 9/30 → 11/04 비교였는데 "-2.41% 전일"로 떴고,
+                #    바로 밑줄의 "11/04 이후 무변동"과도 어긋났다. 나머지 카드는
+                #    일 단위라 그대로 둔다.
+                chg_label = "직전" if ticker in ("_PVMOD_", "_PVPOLY_") else "전일"
                 try:
                     val_str = f"{last:{fmt}} {unit}"
                 except Exception:
@@ -2872,7 +2958,8 @@ def render_macro():
                 if update_txt:
                     _tk_tip = ("snapshot" if is_stale_snapshot else
                                {"_LITHIUM_": "lithium", "_USDEBT_": "debt", "_DRAM_": "dram",
-                                "_DDR4_": "dram", "_FNG_": "fng", "BTC-USD": "btc"}.get(ticker)
+                                "_DDR4_": "dram", "_FNG_": "fng", "BTC-USD": "btc",
+                                "_PVMOD_": "pv", "_PVPOLY_": "pv"}.get(ticker)
                                or ("naver" if ticker in _NAVER_MI_MAP else "yahoo"))
                     update_txt = _tip(update_txt, _tk_tip)
                     meta = (f"<span style='font-size:10px;color:{update_clr};"
@@ -2887,7 +2974,7 @@ def render_macro():
                     f"{name}</span>{badge_html}"
                     f"<span style='font-size:18px;font-weight:700;'>{val_str}</span>"
                     f"<span style='font-size:12px;color:{clr};white-space:nowrap;'>"
-                    f"{arrow} {chg_p:+.2f}% 전일</span>"
+                    f"{arrow} {chg_p:+.2f}% {chg_label}</span>"
                     f"{meta}</div>",
                     unsafe_allow_html=True,
                 )
