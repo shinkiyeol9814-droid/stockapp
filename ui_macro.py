@@ -973,7 +973,7 @@ def _get_pv_history(which: str, period: str = "1y") -> pd.DataFrame | None:
 # 깔고 현재 값이 그 사이 어디인지(백분위)를 숫자로 붙인다. 최고·최저 선 색은 다른 카드의
 # "N개월 최고/최저" 배지와 같은 빨강·파랑이다.
 _INDEX_VAL_DIR = os.path.join(_MACRO_DIR, "index_val")
-_BAND_PERIODS = {"5년": 5, "10년": 10, "전체": None}
+_BAND_PERIODS = {"3년": 3, "5년": 5, "10년": 10, "전체": None}
 # valuation.py 밴드 차트의 주가·당일Val 선과 같은 색. 예전 코드엔 color="var(--text-color)"로
 # 적혀 있었지만 plotly.js는 CSS 변수를 못 읽어 기본 1번 색 #636EFA(남보라)로 그리고 있었다
 # (2026-10-21 브라우저 실측 rgb(99,110,250)). 실제로 보이던 색을 양쪽에 명시한다.
@@ -983,6 +983,9 @@ _VALUATION_LINE = "#636EFA"
 # 보라, 시세는 빨강/파랑이라 "색이 뜻을 갖는 건가"로 읽혀 오히려 헷갈렸다.
 # 증감은 숫자(텍스트)에서 빨강/파랑으로 계속 구분하므로 정보가 사라지지 않는다.
 _LINE_FILL = "rgba(99,110,250,0.13)"
+# 선 끝의 '현재값' 점. 예전 7은 흰 테두리까지 9px라, 폭이 좁은 카드에서
+# 최근 추이를 통째로 덮어 "요즘 어느 쪽으로 가고 있나"가 안 보였다(2026-12-04 제보).
+_LAST_DOT = 4.5
 
 
 def _year_ticks(idx) -> dict:
@@ -1166,7 +1169,7 @@ def _make_band_chart(s: pd.Series, unit: str, close: pd.Series | None = None,
     ))
     fig.add_trace(go.Scatter(
         x=[s.index[-1]], y=[s.values[-1]], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=7, line=dict(color="#fff", width=1)),
+        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
         showlegend=False, hoverinfo="skip",
     ))
     # 선 옆에 값을 적는다 — 매크로 카드(_make_sparkline)와 같은 방식.
@@ -1329,7 +1332,7 @@ def _make_foreign_chart(h: pd.DataFrame, flow_m: pd.DataFrame | None) -> go.Figu
     ))
     fig.add_trace(go.Scatter(
         x=[s.index[-1]], y=[s.values[-1]], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=7, line=dict(color="#fff", width=1)),
+        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
         showlegend=False, hoverinfo="skip",
     ))
     # 선 옆에 값을 적는다 — 다른 카드와 같은 방식(xref="paper"라 축에 영향 없음).
@@ -1484,7 +1487,7 @@ def _render_valuation_band() -> None:
         st.caption("코스피·코스닥 PER·PBR 데이터를 아직 받지 못했습니다 (평일 18:30 배치가 수집).")
         return
     span_label = section_title_select("지수 밸류에이션 밴드", _BAND_PERIODS,
-                                      key="band", index=1)
+                                      key="band", index=2)
     years = _BAND_PERIODS[span_label]
     for idx, label in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥")):
         df = data.get(idx)
@@ -1840,7 +1843,7 @@ def _make_flow_chart(s: pd.Series, fmt: str, warn: float | None = None,
         ))
         fig.add_trace(go.Scatter(
             x=[s.index[-1]], y=[float(s.iloc[-1])], mode="markers",
-            marker=dict(color=_VALUATION_LINE, size=7, line=dict(color="#fff", width=1)),
+            marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
             showlegend=False, hoverinfo="skip",
         ))
     notes = []
@@ -1915,7 +1918,7 @@ def _make_crd_idx_chart(crd: pd.Series, idx: pd.Series | None) -> go.Figure:
     ))
     fig.add_trace(go.Scatter(
         x=[crd.index[-1]], y=[float(crd.iloc[-1])], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=7, line=dict(color="#fff", width=1)),
+        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
         showlegend=False, hoverinfo="skip",
     ))
     notes = [dict(xref="paper", yref="y", x=0.004, y=hi, xanchor="left", yanchor="top",
@@ -2254,7 +2257,7 @@ def _make_spread_chart(s: pd.Series, warn: float) -> go.Figure:
     ))
     fig.add_trace(go.Scatter(
         x=[s.index[-1]], y=[float(s.iloc[-1])], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=7, line=dict(color="#fff", width=1)),
+        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
         showlegend=False, hoverinfo="skip",
     ))
     notes = []
@@ -2410,7 +2413,7 @@ def _make_inflation_chart(s: pd.Series, target: float | None) -> go.Figure:
     ))
     fig.add_trace(go.Scatter(
         x=[s.index[-1]], y=[s.values[-1]], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=7, line=dict(color="#fff", width=1)),
+        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
         showlegend=False, hoverinfo="skip",
     ))
     # 라벨은 xref="paper"라 축 범위 계산에 끼어들지 않는다(밴드 차트와 같은 방식).
