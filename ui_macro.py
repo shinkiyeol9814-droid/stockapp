@@ -983,9 +983,6 @@ _VALUATION_LINE = "#636EFA"
 # 보라, 시세는 빨강/파랑이라 "색이 뜻을 갖는 건가"로 읽혀 오히려 헷갈렸다.
 # 증감은 숫자(텍스트)에서 빨강/파랑으로 계속 구분하므로 정보가 사라지지 않는다.
 _LINE_FILL = "rgba(99,110,250,0.13)"
-# 선 끝의 '현재값' 점. 예전 7은 흰 테두리까지 9px라, 폭이 좁은 카드에서
-# 최근 추이를 통째로 덮어 "요즘 어느 쪽으로 가고 있나"가 안 보였다(2026-12-04 제보).
-_LAST_DOT = 4.5
 
 
 def _year_ticks(idx) -> dict:
@@ -1167,11 +1164,6 @@ def _make_band_chart(s: pd.Series, unit: str, close: pd.Series | None = None,
         fill="tonexty", fillcolor=_LINE_FILL,
         hovertemplate="%{x|%Y-%m-%d}<br><b>%{y:.2f}" + unit + "</b>" + extra + "<extra></extra>",
     ))
-    fig.add_trace(go.Scatter(
-        x=[s.index[-1]], y=[s.values[-1]], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
-        showlegend=False, hoverinfo="skip",
-    ))
     # 선 옆에 값을 적는다 — 매크로 카드(_make_sparkline)와 같은 방식.
     # 라벨은 xref="paper"라 축 범위 계산에 끼어들지 않는다(그래프 모양 불변).
     band_notes = []
@@ -1329,11 +1321,6 @@ def _make_foreign_chart(h: pd.DataFrame, flow_m: pd.DataFrame | None) -> go.Figu
         customdata=[[f"{r:.2f}", f"{c / 1e12:,.0f}"] for r, c in zip(h["ratio"], h["cap"])],
         hovertemplate=("%{x|%Y-%m-%d}<br><b>외국인 보유 %{y:,.0f}조</b>"
                        "<br>비중 %{customdata[0]}% / 시총 %{customdata[1]}조<extra></extra>"),
-    ))
-    fig.add_trace(go.Scatter(
-        x=[s.index[-1]], y=[s.values[-1]], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
-        showlegend=False, hoverinfo="skip",
     ))
     # 선 옆에 값을 적는다 — 다른 카드와 같은 방식(xref="paper"라 축에 영향 없음).
     fg_notes = []
@@ -1841,11 +1828,6 @@ def _make_flow_chart(s: pd.Series, fmt: str, warn: float | None = None,
             fill="tonexty", fillcolor=_LINE_FILL,
             hovertemplate=f"%{{x|%Y-%m-%d}}<br><b>%{{y:{fmt}}}</b><extra></extra>",
         ))
-        fig.add_trace(go.Scatter(
-            x=[s.index[-1]], y=[float(s.iloc[-1])], mode="markers",
-            marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
-            showlegend=False, hoverinfo="skip",
-        ))
     notes = []
     lines = [(hi, "#ef5350", "dash", "최고", "top"), (lo, "#1565C0", "dash", "최저", "bottom")]
     if warn is not None:
@@ -1915,11 +1897,6 @@ def _make_crd_idx_chart(crd: pd.Series, idx: pd.Series | None) -> go.Figure:
         line=dict(color=_VALUATION_LINE, width=1.5), showlegend=False,
         fill="tonexty", fillcolor=_LINE_FILL,
         hovertemplate="%{x|%Y-%m-%d}<br>잔고 <b>%{y:,.1f}조</b><extra></extra>",
-    ))
-    fig.add_trace(go.Scatter(
-        x=[crd.index[-1]], y=[float(crd.iloc[-1])], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
-        showlegend=False, hoverinfo="skip",
     ))
     notes = [dict(xref="paper", yref="y", x=0.004, y=hi, xanchor="left", yanchor="top",
                   text=f"<b>최고</b> {hi:,.1f}조", showarrow=False,
@@ -2255,11 +2232,6 @@ def _make_spread_chart(s: pd.Series, warn: float) -> go.Figure:
         fill="tonexty", fillcolor=_LINE_FILL,
         hovertemplate="%{x|%Y-%m-%d}<br><b>%{y:.2f}%</b><extra></extra>",
     ))
-    fig.add_trace(go.Scatter(
-        x=[s.index[-1]], y=[float(s.iloc[-1])], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
-        showlegend=False, hoverinfo="skip",
-    ))
     notes = []
     for y, color, dash, lbl, anchor_ in ((hi, "#ef5350", "dash", "최고", "top"),
                                          (lo, "#1565C0", "dash", "최저", "bottom"),
@@ -2410,11 +2382,6 @@ def _make_inflation_chart(s: pd.Series, target: float | None) -> go.Figure:
         x=s.index, y=s.values, mode="lines",
         line=dict(color=_VALUATION_LINE, width=1.5), showlegend=False,
         hovertemplate="%{x|%Y-%m}<br><b>%{y:+.2f}%</b><extra></extra>",
-    ))
-    fig.add_trace(go.Scatter(
-        x=[s.index[-1]], y=[s.values[-1]], mode="markers",
-        marker=dict(color=_VALUATION_LINE, size=_LAST_DOT, line=dict(color="#fff", width=0.8)),
-        showlegend=False, hoverinfo="skip",
     ))
     # 라벨은 xref="paper"라 축 범위 계산에 끼어들지 않는다(밴드 차트와 같은 방식).
     # 최고는 선 아래, 최저는 선 위에 붙인다 — 바깥에 두면 차트 밖으로 나가 잘린다.
@@ -2633,11 +2600,6 @@ def _make_sparkline(hist: pd.DataFrame, unit: str, fmt: str, period: str,
         fill=None if bands else "tonexty", fillcolor=fill_c,
         showlegend=False,
         hovertemplate=f"%{{x|%m/%d}}<br>%{{y:{fmt}}} {unit}<extra></extra>",
-    ))
-    fig.add_trace(go.Scatter(
-        x=[hist.index[-1]], y=[last],
-        mode="markers", marker=dict(color=color, size=4),
-        showlegend=False, hoverinfo="skip",
     ))
 
     # 💡 드래그(이동)/줌 비활성 — 축을 fixedrange로 잠그는 게 핵심이다.
