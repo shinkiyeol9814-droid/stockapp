@@ -1,12 +1,14 @@
 {
- "last_id": 139968,
- "retry": {},
+ "last_id": 139977,
+ "retry": {
+  "139977": 1
+ },
  "last_run": {
-  "new": 20,
+  "new": 9,
   "have": 0,
-  "skip": 20,
-  "pdf": 0,
-  "docs": 0,
-  "fail": 0
+  "skip": 7,
+  "pdf": 1,
+  "docs": 1,
+  "fail": 1
  }
 }
