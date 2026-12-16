@@ -1,7 +1,9 @@
 {
  "code": "000150",
  "corp_name": "두산",
- "errors": {},
+ "errors": {
+  "inventory_q": "DartTimeout: 분기 재고자산: 16건 중 3건이 30초 내 무응답"
+ },
  "inventory_q": {
   "corp_name": "두산",
   "rows": [
@@ -4176,5 +4178,5 @@
   },
   "pending": 0
  },
- "updated_at": "2026-12-14T19:02:42+09:00"
+ "updated_at": "2026-12-17T05:02:57+09:00"
 }

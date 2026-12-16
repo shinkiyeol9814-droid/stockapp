@@ -1,7 +1,9 @@
 {
  "code": "009830",
  "corp_name": "한화솔루션",
- "errors": {},
+ "errors": {
+  "inventory_q": "DartTimeout: 분기 재고자산: 16건 중 1건이 30초 내 무응답"
+ },
  "inventory_q": {
   "corp_name": "한화솔루션",
   "rows": [
@@ -1151,5 +1153,5 @@
   },
   "pending": 0
  },
- "updated_at": "2026-12-14T19:06:32+09:00"
+ "updated_at": "2026-12-17T05:13:05+09:00"
 }
