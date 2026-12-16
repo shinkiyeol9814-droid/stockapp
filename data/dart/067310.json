@@ -1,7 +1,9 @@
 {
  "code": "067310",
  "corp_name": "하나마이크론",
- "errors": {},
+ "errors": {
+  "inventory_q": "DartTimeout: 분기 재고자산: 16건 중 1건이 30초 내 무응답"
+ },
  "inventory_q": {
   "corp_name": "하나마이크론",
   "rows": [
@@ -549,5 +551,5 @@
   },
   "pending": 0
  },
- "updated_at": "2026-12-14T19:11:32+09:00"
+ "updated_at": "2026-12-16T14:03:38+09:00"
 }
