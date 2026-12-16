@@ -99,6 +99,29 @@ def get_sector_performance():
         return None
 
 
+# 업종별 소속 종목 표의 열 폭(px). 휴대폰 가용 폭이 353px이라 다섯 칸을 눈으로
+# 맞추면 맨 오른쪽 등락률이 잘린다 — 글자 폭(ui_common._text_px)에 셀 여백 14px을
+# 더해 못박는다. 종목명 110은 ui_common.NAME_COL_PX(탭 영역) 그대로다.
+# 합계 110+60+68+56+56 = 350.
+# ⚠️ 폭을 줄이면 `notion_grade_links`·`naver_link`에 넘기는 width_px도 같이 줄일 것 —
+#    그 공백이 곧 터치 판정 상자다(ui_common.pad_tap_target 머리말).
+_PX_NOTION, _PX_PRICE, _PX_CAP, _PX_CHG = 60, 68, 56, 56
+
+
+def _marcap_text(w) -> str:
+    """시총(원) → '20조' / '6,440억'. 거래급증 탭 `ui_surge._won`과 같은 규칙이다.
+
+    억으로만 적으면 대형주가 '5,000,000억'이 되어 휴대폰에서 한 줄을 먹는다.
+    """
+    if w is None or pd.isna(w):
+        return "-"
+    w = float(w)
+    if abs(w) >= 1e12:
+        v = w / 1e12
+        return f"{v:,.0f}조" if abs(v - round(v)) < 0.05 else f"{v:,.1f}조"
+    return f"{w / 1e8:,.0f}억"
+
+
 def _rows_to_df(rows):
     """
     sector_history 행 → 화면용 표. 비면 None.
@@ -116,7 +139,7 @@ def _rows_to_df(rows):
 
 @st.cache_data(ttl=180, show_spinner=False)
 def get_sector_stocks(no: str):
-    """해당 묶음 소속 종목명 / 현재가 / 등락률. 실패하면 None."""
+    """해당 묶음 소속 종목명 / 현재가 / 시총 / 등락률. 실패하면 None."""
     df = _merged_quotes()
     if df is None or df.empty:
         return None
@@ -139,6 +162,9 @@ def get_sector_stocks(no: str):
             # 노션 쪽 10분 캐시와 수명이 엇갈린다. 그래서 원래 이름을 같이 둔다.
             "_이름": g["Name"].astype(str),
             "현재가": pd.to_numeric(g["Close"], errors="coerce"),
+            # 시총도 숫자 그대로 둔다 — 화면 쪽에서 조/억으로 적는다(2026-12-17 요청).
+            # `_merged_quotes`가 이미 Marcap을 숫자로 바꿔 두고 NaN 행을 버렸다.
+            "시총": pd.to_numeric(g["Marcap"], errors="coerce"),
             "등락률": g["ChagesRatio"].map(lambda v: f"{v:+.2f}%"),
             "등락률_num": g["ChagesRatio"].astype(float),
         })
@@ -461,14 +487,21 @@ def render_sector_section():
         st.error("❌ 종목 데이터를 가져오지 못했습니다.")
         return
 
-    stock_display = stock_df[["종목명", "현재가", "등락률"]].copy()
-    stock_display.insert(1, "노션", notion_grade_links(stock_df["_이름"]))
+    stock_display = stock_df[["종목명", "현재가", "시총", "등락률"]].copy()
+    stock_display.insert(1, "노션", notion_grade_links(stock_df["_이름"], width_px=_PX_NOTION))
+    # ⚠️ '원'을 떼는 건 멋이 아니라 자리 문제다 — 시총 열이 붙으면서 다섯 칸이 됐고,
+    # 휴대폰(가용 353px)에서 맨 오른쪽 등락률이 잘려 나갔다. 거래급증 표도 현재가를
+    # 숫자만 적는다(머리글이 이미 '현재가'라고 말한다).
     stock_display["현재가"] = stock_display["현재가"].map(
-        lambda v: f"{int(v):,}원" if pd.notna(v) else "-"
+        lambda v: f"{int(v):,}" if pd.notna(v) else "-"
     )
+    stock_display["시총"] = stock_display["시총"].map(_marcap_text)
     st.dataframe(stock_display.style.map(_color_change, subset=["등락률"]),
                  column_config={"종목명": naver_name_column(
                                     "종목명", help="누르면 네이버 금융 종목 페이지가 열린다"),
-                                "노션": notion_grade_column()},
+                                "노션": notion_grade_column(width=_PX_NOTION),
+                                "현재가": st.column_config.TextColumn(width=_PX_PRICE),
+                                "시총": st.column_config.TextColumn(width=_PX_CAP),
+                                "등락률": st.column_config.TextColumn(width=_PX_CHG)},
                  use_container_width=True, hide_index=True,
                  height=min(400, 40 + 35 * len(stock_display)))
