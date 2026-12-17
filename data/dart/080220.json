@@ -1,9 +1,7 @@
 {
  "code": "080220",
  "corp_name": "제주반도체",
- "errors": {
-  "inventory_q": "ConnectionError: HTTPSConnectionPool(host='opendart.fss.or.kr', port=443): Read timed out."
- },
+ "errors": {},
  "inventory_q": {
   "corp_name": "제주반도체",
   "rows": [
@@ -388,5 +386,5 @@
   },
   "pending": 0
  },
- "updated_at": "2026-12-17T19:07:56+09:00"
+ "updated_at": "2026-12-18T01:26:08+09:00"
 }

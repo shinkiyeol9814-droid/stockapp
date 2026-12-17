@@ -1,9 +1,7 @@
 {
  "code": "006360",
  "corp_name": "GS건설",
- "errors": {
-  "reports": "ReadTimeout: HTTPSConnectionPool(host='opendart.fss.or.kr', port=443): Read timed out. (read timeout=5)"
- },
+ "errors": {},
  "inventory_q": {
   "corp_name": "GS건설",
   "rows": [
@@ -5327,5 +5325,5 @@
   },
   "pending": 0
  },
- "updated_at": "2026-12-17T19:20:11+09:00"
+ "updated_at": "2026-12-18T01:27:13+09:00"
 }

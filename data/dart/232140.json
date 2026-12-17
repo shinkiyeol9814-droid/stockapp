@@ -1,9 +1,7 @@
 {
  "code": "232140",
  "corp_name": "와이씨",
- "errors": {
-  "financials_y": "ReadTimeout: HTTPSConnectionPool(host='opendart.fss.or.kr', port=443): Read timed out. (read timeout=5)"
- },
+ "errors": {},
  "inventory_q": {
   "corp_name": "와이씨",
   "rows": [
@@ -613,5 +611,5 @@
   },
   "pending": 0
  },
- "updated_at": "2026-12-17T19:22:46+09:00"
+ "updated_at": "2026-12-18T01:27:43+09:00"
 }
