@@ -113,8 +113,11 @@ def latest_id(sess) -> int:
 def resolve(sess, rid: int):
     """(제목, 원문 주소) 또는 None(없는 id — 302)."""
     r = sess.get(SHIM_URL.format(rid), timeout=25, allow_redirects=False)
+    if r.status_code in (301, 302, 404):
+        return None          # 정말 없는 id
     if r.status_code != 200:
-        return None
+        # 💡 예전엔 403(차단)도 '없는 id'로 보고 조용히 넘겼다 → 12/10부터 0건이 빨간불 없이 이어졌다.
+        raise RuntimeError(f"HTTP {r.status_code}")
     t, u = _OG_TITLE.search(r.text), _OG_URL.search(r.text)
     if not u:
         return None
@@ -169,7 +172,10 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     sess = requests.Session()
     sess.headers.update(_UA)
     docs = []
-    stats = {"new": 0, "have": 0, "skip": 0, "pdf": 0, "docs": 0, "fail": 0}
+    stats = {"new": 0, "have": 0, "skip": 0, "pdf": 0, "docs": 0, "fail": 0, "resolve_fail": 0}
+    resolve_errs = []
+    # 점검 단계가 '이번 실행이 남긴 문제'만 보게 실행 번호를 적는다(휴장일엔 수집을 안 하므로).
+    state["run_id"] = os.environ.get("GITHUB_RUN_ID", "")
     fails = {}          # 증권사 → [사유, ...]
 
     try:
@@ -198,7 +204,9 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     for rid in sorted(set(range(start, top + 1)) | set(retry)):
         try:
             got = resolve(sess, rid)
-        except Exception:
+        except Exception as e:
+            stats["resolve_fail"] += 1
+            resolve_errs.append(f"#{rid} {type(e).__name__}: {e}"[:160])
             _failed(rid)
             continue
         if not got:
@@ -260,7 +268,11 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     # ⚠️ 빨간불 기준: 받으러 갔는데 **한 건도** 못 받은 것. 한두 건 실패는 경고로 충분하다
     #    (링크가 죽은 리포트가 섞일 수 있다). 이미 있거나 산업 노트라 받기 전에 거른 건
     #    '받으러 간 것'에서 빠진다 — 그게 0이면 그냥 조용한 날이다.
-    if stats["fail"] and not stats["pdf"]:
+    if stats["resolve_fail"] and not stats["new"]:
+        state["problem"] = (f"리포트 id {stats['resolve_fail']}건을 하나도 못 열었습니다 — "
+                            f"사이트가 러너를 막았을 수 있습니다. 예: {resolve_errs[0]}")
+    elif stats["fail"] >= 2 and not stats["pdf"]:
+        # 💡 1건 실패(BNK 한 곳 등)는 경고로 충분하다 — 12/2·12/4 빨간불이 BNK 1건 때문이었다.
         state["problem"] = (f"PDF를 {stats['fail']}건 시도해 한 건도 못 받았습니다 — "
                             "증권사가 러너(해외 IP)를 막았을 수 있습니다. "
                             + "; ".join(f"{b}: {w[0]}" for b, w in fails.items()))
@@ -279,7 +291,13 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
 
 def audit() -> int:
     """워크플로우 마지막 단계용: 문제가 남아 있으면 ::error:: + 종료코드 1."""
-    p = load_state().get("problem")
+    st = load_state()
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    if run and st.get("run_id") != run:
+        # 휴장일이라 이번 실행은 수집을 안 했다 — 지난 실행의 문제를 또 빨간불로 띄우지 않는다.
+        print("::notice title=레포트 stockinfo7::이번 실행은 수집을 건너뜀(휴장일) — 점검 생략")
+        return 0
+    p = st.get("problem")
     if p:
         print(f"::error title=레포트 stockinfo7::{p}")
         return 1
