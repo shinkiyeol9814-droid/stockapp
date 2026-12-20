@@ -1,5 +1,5 @@
 {
- "last_id": 140115,
+ "last_id": 140143,
  "retry": {},
  "last_run": {
   "new": 0,
@@ -8,6 +8,5 @@
   "pdf": 0,
   "docs": 0,
   "fail": 0
- },
- "problem": "목록을 못 읽었습니다: HTTPError: 403 Client Error: Forbidden for url: https://stockinfo7.com/stock/report/list?page=0&search="
+ }
 }
