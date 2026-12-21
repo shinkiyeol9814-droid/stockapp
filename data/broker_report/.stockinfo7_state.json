@@ -1,5 +1,5 @@
 {
- "last_id": 140155,
+ "last_id": 140164,
  "retry": {},
  "last_run": {
   "new": 0,
@@ -8,7 +8,9 @@
   "pdf": 0,
   "docs": 0,
   "fail": 0,
-  "resolve_fail": 0
+  "resolve_fail": 0,
+  "missing": 9
  },
- "run_id": "50747562785"
+ "run_id": "50909407179",
+ "problem": "리포트 id 9건이 모두 '없음'으로 왔습니다 — 사이트 주소 체계가 바뀌었거나 로그인을 요구할 수 있습니다. 예: #140156 HTTP 302 → /member/page/login"
 }
