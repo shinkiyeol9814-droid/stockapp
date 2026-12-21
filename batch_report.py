@@ -206,7 +206,7 @@ def _is_wanted(name, text):
     return True, ""
 
 
-def _recent_results(days=5):
+def _recent_results(days=14):
     """최근 며칠 결과 파일의 리포트들 — stockinfo7이 이미 받은 걸 다시 받지 않게."""
     cutoff = (datetime.utcnow() + timedelta(hours=9) - timedelta(days=days)).strftime("%Y%m%d")
     out = []

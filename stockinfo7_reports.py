@@ -51,6 +51,17 @@ import requests
 BASE = "https://stockinfo7.com"
 LIST_URL = BASE + "/stock/report/list?page=0&search="
 SHIM_URL = BASE + "/stock/report/url/{}"
+LOGIN_URL = BASE + "/member/page/login"
+
+# 💡 2026-12-10경부터 '원문보기' 페이지가 회원 전용이 됐다(비회원은 302 → /member/page/login).
+#    로그인 정보는 GitHub Secrets에서만 받는다 — 코드·상태 파일·로그에 절대 남기지 않는다.
+CRED_ID_ENV = "STOCKINFO7_ID"
+CRED_PW_ENV = "STOCKINFO7_PW"
+# 로그인 전 빠진 id를 한 번에 다시 걸을 때의 상한(평소 상한 MAX_PER_RUN보다 넉넉하게).
+BACKFILL_MAX = 300
+# 로그인 전에 빠지기 시작한 첫 id(12/9 16시 실행의 last_id 140004 다음). 상태 파일에
+# missed_from이 없을 때 한 번만 쓴다.
+MISSED_SINCE_LOGIN_WALL = 140005
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_FILE = os.path.join(_DIR, "data", "broker_report", ".stockinfo7_state.json")
@@ -108,6 +119,71 @@ def latest_id(sess) -> int:
     if not ids:
         raise RuntimeError("목록 페이지에서 id를 하나도 못 찾았습니다(페이지 모양이 바뀌었을 수 있음)")
     return max(ids)
+
+
+def _creds():
+    u = (os.environ.get(CRED_ID_ENV) or "").strip()
+    p = os.environ.get(CRED_PW_ENV) or ""
+    return (u, p) if u and p else None
+
+
+def _describe_forms(html_text: str) -> str:
+    """로그인이 안 될 때 다음 수정에 쓸 단서 — 폼 주소와 입력칸 이름(값은 안 남긴다)."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html_text, "html.parser")
+    parts = []
+    for f in soup.find_all("form")[:4]:
+        names = [f"{i.get('name') or '?'}({i.get('type') or 'text'})" for i in f.find_all("input")][:12]
+        parts.append(f"form action={f.get('action') or '-'} method={f.get('method') or '-'} "
+                     f"inputs={','.join(names)}")
+    hints = sorted(set(re.findall(r"""["'](/[\w/.-]*login[\w/.-]*)["']""", html_text, re.I)))[:6]
+    if hints:
+        parts.append("login 경로 후보=" + ",".join(hints))
+    if re.search(r"kakao|naver|google", html_text, re.I) and not soup.find("input", {"type": "password"}):
+        parts.append("비밀번호 칸 없음 — 간편 로그인만일 수 있음")
+    return " / ".join(parts) or f"폼 없음({len(html_text):,}자)"
+
+
+def login(sess, user: str, pw: str) -> None:
+    """로그인 페이지의 폼(비밀번호 칸이 있는 것)을 읽어 그대로 제출한다. 실패하면 예외.
+    사이트 폼 구조를 미리 볼 수 없어(러너·작성 환경 모두 접속 제약) 입력칸을 이름 대신
+    종류로 찾는다: 비밀번호 칸 하나 + 그 앞의 글자/이메일 칸 하나, 숨은 칸은 그대로."""
+    from bs4 import BeautifulSoup
+    r = sess.get(LOGIN_URL, timeout=25)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+    form = next((f for f in soup.find_all("form") if f.find("input", {"type": "password"})), None)
+    if form is None:
+        raise RuntimeError("로그인 폼을 못 찾았습니다: " + _describe_forms(r.text))
+    data, user_field = {}, None
+    for i in form.find_all("input"):
+        name, typ = i.get("name"), (i.get("type") or "text").lower()
+        if not name:
+            continue
+        if typ == "password":
+            data[name] = pw
+        elif typ in ("text", "email", "tel") and user_field is None:
+            user_field = name
+            data[name] = user
+        elif typ in ("hidden",):
+            data[name] = i.get("value", "")
+        elif typ in ("checkbox", "radio") and i.has_attr("checked"):
+            data[name] = i.get("value", "on")
+    if user_field is None:
+        raise RuntimeError("아이디 칸을 못 찾았습니다: " + _describe_forms(r.text))
+    action = urljoin(r.url, form.get("action") or r.url)
+    method = (form.get("method") or "post").lower()
+    send = sess.post if method == "post" else sess.get
+    kw = {"data": data} if method == "post" else {"params": data}
+    resp = send(action, timeout=25, headers={"Referer": r.url}, allow_redirects=True, **kw)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"로그인 제출이 HTTP {resp.status_code}로 끝났습니다 "
+                           f"(action={urlparse(action).path})")
+    back = BeautifulSoup(resp.text or "", "html.parser")
+    if "/member/page/login" in (urlparse(resp.url).path or "") or back.find("input", {"type": "password"}):
+        # 같은 로그인 화면으로 돌아왔다 — 아이디·비밀번호가 틀렸거나 제출 방식이 다르다.
+        raise RuntimeError("로그인 후에도 로그인 화면입니다 — 아이디·비밀번호 또는 제출 방식 확인 필요 "
+                           f"(action={urlparse(action).path}, 칸={','.join(data)})")
 
 
 def resolve(sess, rid: int):
@@ -189,8 +265,29 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
         save_state(state)
         return []
 
+    creds = _creds()
+    logged_in = False
+    if creds:
+        try:
+            login(sess, *creds)
+            logged_in = True
+        except Exception as e:
+            # last_id를 올리지 않고 끝낸다 — 로그인이 고쳐지면 이 구간을 그대로 다시 걷는다.
+            state["problem"] = f"stockinfo7 로그인 실패: {type(e).__name__}: {e}"[:600]
+            _warn(state["problem"])
+            save_state(state)
+            return []
+
     last = int(state.get("last_id") or 0) or (top - FIRST_RUN_BACK)
     start = max(last + 1, top - MAX_PER_RUN + 1)
+    missed_from = state.get("missed_from")
+    if missed_from is None and not state.get("backfill_done"):
+        missed_from = MISSED_SINCE_LOGIN_WALL
+    backfilling = bool(logged_in and missed_from)
+    if backfilling:
+        # 로그인 전에 '없음'으로 지나간 구간을 한 번 다시 걷는다.
+        start = max(min(start, int(missed_from)), top - BACKFILL_MAX + 1)
+        _notice(f"로그인 전에 빠진 id를 다시 받습니다: {start}~{last}")
     if last + 1 < start:
         _warn(f"밀린 id가 {top - last}건이라 최근 {MAX_PER_RUN}건만 받습니다"
               f"({last + 1}~{start - 1} 건너뜀)")
@@ -276,9 +373,18 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     if stats["resolve_fail"] and not stats["new"]:
         state["problem"] = (f"리포트 id {stats['resolve_fail']}건을 하나도 못 열었습니다 — "
                             f"사이트가 러너를 막았을 수 있습니다. 예: {resolve_errs[0]}")
+    elif stats["missing"] >= 3 and not stats["new"] and not stats["resolve_fail"] and not logged_in:
+        # 로그인 정보가 아직 없다 — 빨간불 대신 경고만 남기고, 빠진 구간을 기억해 뒀다가
+        # 로그인되면 다시 받는다.
+        state.pop("problem", None)
+        _warn(f"로그인 정보({CRED_ID_ENV}/{CRED_PW_ENV})가 없어 원문을 못 엽니다 — "
+              f"id {stats['missing']}건 건너뜀. GitHub Secrets에 넣으면 다음 실행부터 다시 받습니다.")
+        if state.get("missed_from") is None:
+            state["missed_from"] = MISSED_SINCE_LOGIN_WALL if not state.get("backfill_done") else start
     elif stats["missing"] >= 3 and not stats["new"] and not stats["resolve_fail"]:
         # 💡 12/10부터 매 실행 id가 전부 '없음'(301/302/404)이었는데 빨간불이 없었다.
         #    평소엔 거의 모든 id가 열린다 — 3건 이상이 전부 없으면 사이트 쪽이 바뀐 것이다.
+        #    로그인했는데도 이렇다면 로그인 세션이 원문 페이지에 안 먹힌 것이다.
         state["problem"] = (f"리포트 id {stats['missing']}건이 모두 '없음'으로 왔습니다 — "
                             f"사이트 주소 체계가 바뀌었거나 로그인을 요구할 수 있습니다. "
                             f"예: {missing_why[0]}")
@@ -290,6 +396,10 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     else:
         state.pop("problem", None)
 
+    if backfilling and stats["new"]:
+        state.pop("missed_from", None)
+        state["backfill_done"] = True
+    state["logged_in"] = logged_in
     state["last_id"] = max(top, int(state.get("last_id") or 0))
     state["retry"] = {str(k): v for k, v in sorted(retry.items())}
     state["last_run"] = stats
