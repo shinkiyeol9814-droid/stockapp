@@ -111,16 +111,18 @@ def latest_id(sess) -> int:
 
 
 def resolve(sess, rid: int):
-    """(제목, 원문 주소) 또는 None(없는 id — 302)."""
+    """(제목, 원문 주소) 또는 문자열(없는 id로 본 이유 — 기록용)."""
     r = sess.get(SHIM_URL.format(rid), timeout=25, allow_redirects=False)
     if r.status_code in (301, 302, 404):
-        return None          # 정말 없는 id
+        # 정말 없는 id일 수도, 사이트 주소 체계가 바뀐 것일 수도 있다 — 어디로 넘기는지 남긴다.
+        loc = r.headers.get("Location", "") if hasattr(r, "headers") else ""
+        return f"HTTP {r.status_code}" + (f" → {loc}" if loc else "")
     if r.status_code != 200:
         # 💡 예전엔 403(차단)도 '없는 id'로 보고 조용히 넘겼다 → 12/10부터 0건이 빨간불 없이 이어졌다.
         raise RuntimeError(f"HTTP {r.status_code}")
     t, u = _OG_TITLE.search(r.text), _OG_URL.search(r.text)
     if not u:
-        return None
+        return f"HTTP 200인데 og:url 없음({len(r.text):,}자)"
     return (html_mod.unescape(t.group(1)).strip() if t else "",
             html_mod.unescape(u.group(1)).strip())
 
@@ -172,8 +174,9 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     sess = requests.Session()
     sess.headers.update(_UA)
     docs = []
-    stats = {"new": 0, "have": 0, "skip": 0, "pdf": 0, "docs": 0, "fail": 0, "resolve_fail": 0}
+    stats = {"new": 0, "have": 0, "skip": 0, "pdf": 0, "docs": 0, "fail": 0, "resolve_fail": 0, "missing": 0}
     resolve_errs = []
+    missing_why = []    # '없는 id'로 넘긴 id와 그 이유(상태코드·넘어간 주소)
     # 점검 단계가 '이번 실행이 남긴 문제'만 보게 실행 번호를 적는다(휴장일엔 수집을 안 하므로).
     state["run_id"] = os.environ.get("GITHUB_RUN_ID", "")
     fails = {}          # 증권사 → [사유, ...]
@@ -209,7 +212,9 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
             resolve_errs.append(f"#{rid} {type(e).__name__}: {e}"[:160])
             _failed(rid)
             continue
-        if not got:
+        if isinstance(got, str):
+            stats["missing"] += 1
+            missing_why.append(f"#{rid} {got}"[:200])
             retry.pop(rid, None)
             continue
         stats["new"] += 1
@@ -271,6 +276,12 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     if stats["resolve_fail"] and not stats["new"]:
         state["problem"] = (f"리포트 id {stats['resolve_fail']}건을 하나도 못 열었습니다 — "
                             f"사이트가 러너를 막았을 수 있습니다. 예: {resolve_errs[0]}")
+    elif stats["missing"] >= 3 and not stats["new"] and not stats["resolve_fail"]:
+        # 💡 12/10부터 매 실행 id가 전부 '없음'(301/302/404)이었는데 빨간불이 없었다.
+        #    평소엔 거의 모든 id가 열린다 — 3건 이상이 전부 없으면 사이트 쪽이 바뀐 것이다.
+        state["problem"] = (f"리포트 id {stats['missing']}건이 모두 '없음'으로 왔습니다 — "
+                            f"사이트 주소 체계가 바뀌었거나 로그인을 요구할 수 있습니다. "
+                            f"예: {missing_why[0]}")
     elif stats["fail"] >= 2 and not stats["pdf"]:
         # 💡 1건 실패(BNK 한 곳 등)는 경고로 충분하다 — 12/2·12/4 빨간불이 BNK 1건 때문이었다.
         state["problem"] = (f"PDF를 {stats['fail']}건 시도해 한 건도 못 받았습니다 — "
@@ -283,6 +294,8 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     state["retry"] = {str(k): v for k, v in sorted(retry.items())}
     state["last_run"] = stats
     save_state(state)
+    if missing_why:
+        _warn(f"'없음'으로 넘긴 id {stats['missing']}건 — 예: " + " / ".join(missing_why[:3]))
     _notice(f"새 id {stats['new']}건 → 이미 있음 {stats['have']} · 거름 {stats['skip']} · "
             f"PDF {stats['pdf']} · 분석 대상 {stats['docs']} · 실패 {stats['fail']} "
             f"(최신 id {top})")
