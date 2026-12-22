@@ -41,9 +41,10 @@ jobs:
           # 수집 채널 목록 (쉼표 구분) — 비공개 채널 ID가 섞여 있어 시크릿으로 관리
           REPORT_CHANNELS_TEXT: ${{ secrets.REPORT_CHANNELS_TEXT }}
           REPORT_CHANNELS_PDF: ${{ secrets.REPORT_CHANNELS_PDF }}
-          # stockinfo7 '원문보기'가 회원 전용이 됨(2026-12-10경) — 리포 주인이 직접 넣는 로그인 정보
-          STOCKINFO7_ID: ${{ secrets.STOCKINFO7_ID }}
-          STOCKINFO7_PW: ${{ secrets.STOCKINFO7_PW }}
+          # stockinfo7 '원문보기'가 회원 전용이 됨(2026-12-10경, 구글 로그인뿐) —
+          # 리포 주인이 브라우저에서 복사해 넣는 세션 쿠키 두 개
+          STOCKINFO7_SESS: ${{ secrets.STOCKINFO7_SESS }}
+          STOCKINFO7_SESS_SIG: ${{ secrets.STOCKINFO7_SESS_SIG }}
         run: python batch_report.py
         
       # 💡 [추가] 분석 결과를 깃허브에 저장하는 로직도 잊지 마세요!
