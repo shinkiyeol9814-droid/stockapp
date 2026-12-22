@@ -175,7 +175,7 @@ def update_pv() -> dict:
     out = {"pv_module": False, "pv_poly": False}
     try:
         import pv_source
-        spot = pv_source.fetch_spot(timeout=20)
+        spot = pv_source.fetch_spot(timeout=20, tries=3)
     except Exception as e:
         _warn(f"태양광 스팟(PVinsights) 실패: {type(e).__name__}: {e}")
         _mark_fail("태양광 스팟(PVinsights)", f"{type(e).__name__}: {e}")

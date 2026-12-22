@@ -29,6 +29,12 @@ WATCHLIST_FRESH = timedelta(hours=20)
 #    corpmap 30 + 분기재고 30 + 연간재고 30 + 연간재무 30 + 원문 150 = 270 (2026-11-26 기준).
 STOCK_TIMEOUT = 300
 MAX_CONSECUTIVE_FAIL = 3
+# 💡 한 종목도 못 받은 실행은 빨간불인데, DART가 1~2분 접속을 안 받는 일이 가끔 있다
+# (2026-12-22 04:42 KST: 남은 2종목이 둘 다 접속 시간 초과로 끝나 빨간불). 그래서 그런
+# 실행에 한해 잠깐 쉬었다가 실패 종목을 한 번만 더 돌린다. 종목이 많으면(진짜 장애)
+# 시간만 쓰므로 적을 때만 한다.
+RETRY_WAIT = 60
+RETRY_MAX_CODES = 5
 EXIT_SAVED, EXIT_FAILED, EXIT_UNCHANGED = 0, 2, 3
 
 # 칸이 늘어난 섹션은 '있다'는 것만으로 최신이 아니다 — 판이 낮으면 다시 받는다.
@@ -206,6 +212,7 @@ def main(argv=None):
     timings = []
     started = time.time()
     consecutive = 0
+    failed_codes = []
     for i, code in enumerate(todo, 1):
         if time.time() - started > args.max_minutes * 60:
             counts["미처리"] = len(todo) - i + 1
@@ -225,6 +232,8 @@ def main(argv=None):
         else:
             counts["실패"] += 1
             consecutive += 1
+            if rc == EXIT_FAILED:
+                failed_codes.append(code)
             if rc != EXIT_FAILED:  # EXIT_FAILED는 자식이 이미 사유를 경고로 남겼다
                 reason = f"{STOCK_TIMEOUT}초 초과로 종료" if rc is None else f"비정상 종료(코드 {rc})"
                 print(f"::warning::{code} {reason}")
@@ -233,6 +242,25 @@ def main(argv=None):
             counts["미처리"] = len(todo) - i
             print(f"::error::{MAX_CONSECUTIVE_FAIL}종목 연속 실패, DART 장애나 요청 제한으로 보고 중단")
             break
+
+    # 한 종목도 못 받았고 자식이 사유를 남긴 실패(EXIT_FAILED)만 있을 때 — 위 RETRY_WAIT 머리말.
+    # 300초 초과(rc None)는 다시 돌려도 또 5분을 쓰므로 넣지 않는다.
+    if (counts["실패"] and not (counts["저장"] or counts["변경없음"])
+            and len(failed_codes) <= RETRY_MAX_CODES
+            and consecutive < MAX_CONSECUTIVE_FAIL      # 연속 실패로 멈춘 건 장애 신호 — 빨간불 유지
+            and time.time() - started + RETRY_WAIT < args.max_minutes * 60):
+        print(f"::notice::{len(failed_codes)}종목 모두 실패 — {RETRY_WAIT}초 뒤 한 번 더 시도합니다")
+        time.sleep(RETRY_WAIT)
+        for code in list(failed_codes):
+            try:
+                rc = subprocess.run([sys.executable, os.path.abspath(__file__), "--one", code],
+                                    timeout=STOCK_TIMEOUT).returncode
+            except subprocess.TimeoutExpired:
+                rc = None
+            print(f"[재시도] {code} rc={rc}", flush=True)
+            if rc in (EXIT_SAVED, EXIT_UNCHANGED):
+                counts["실패"] -= 1
+                counts["저장" if rc == EXIT_SAVED else "변경없음"] += 1
 
     slow = ", ".join(f"{c} {s:.0f}s" for s, c in sorted(timings, reverse=True)[:5]) or "-"
     summary = " / ".join(f"{k} {v}" for k, v in counts.items())

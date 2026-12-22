@@ -124,14 +124,27 @@ def parse(html: str) -> dict:
     return out
 
 
-def fetch_spot(timeout: int = 15) -> dict:
+def fetch_spot(timeout: int = 15, tries: int = 1) -> dict:
     """
     현재 주간 스팟. 실패는 예외로 올린다 — 호출부가 삼킬지 정한다.
 
     돌려주는 것: module(USD/Wp) · poly(USD/kg) · 각각의 값 날짜 · at(긁은 시각, KST).
     `at`은 DRAM과 같은 용도다 — 값이 안 바뀐 것과 스크래핑이 죽은 것을 화면에서 가른다.
+
+    💡 `tries` — **접속 단계 실패(연결 시간 초과·거부)만** 쉬었다가 다시 시도한다.
+    PVinsights는 GitHub 러너에서 가끔 접속이 20초 넘게 안 열린다(2026-12-17·12-21 두 번 연속,
+    그 사이 12-18 실행은 정상). 한 번 막혔다고 매크로 배치 전체가 빨간불이 되지 않게
+    배치는 3을 넘긴다. 앱 화면은 기다리게 하면 안 되므로 기본값 1(재시도 없음).
+    HTTP 오류(4xx/5xx)나 파싱 실패는 재시도해도 같으므로 바로 올린다.
     """
-    r = requests.get(URL, headers=_UA, timeout=timeout)
+    for attempt in range(1, max(1, tries) + 1):
+        try:
+            r = requests.get(URL, headers=_UA, timeout=timeout)
+            break
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            if attempt >= tries:
+                raise
+            time.sleep(15 * attempt)      # 15초, 30초 …
     r.raise_for_status()
     out = parse(r.text)
     out["at"] = datetime.now(KST)
