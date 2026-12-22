@@ -87,7 +87,7 @@ BROKERS = {
 
 FIRST_RUN_BACK = 40     # 상태가 없을 때 최신 id에서 몇 건 전부터 (약 1.5일)
 MAX_PER_RUN = 150       # 한 번에 걷는 상한 (며칠 밀려도 폭주하지 않게)
-MAX_RETRY = 3           # 받기 실패한 id를 몇 번까지 시도하나(다음 실행들에서)
+MAX_RETRY = 6       # 받기 실패한 id를 몇 번까지 시도하나(다음 실행들에서) — 보기 화면 대응 중이라 넉넉히
 
 _OG_TITLE = re.compile(r'<meta property="og:title" content="([^"]*)"')
 _OG_URL = re.compile(r'<meta property="og:url" content="([^"]*)"')
@@ -181,6 +181,88 @@ def split_title(title: str):
     if not m:
         return None, (title or "").strip()
     return m.group(1).strip(), title[:m.start()].strip()
+
+
+_SKIP_EXT = (".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".webp")
+_SKIP_HOSTS = ("google", "gstatic", "doubleclick", "facebook", "kakao", "naver", "cloudflare",
+               "jsdelivr", "googletagmanager", "onetrust", "cookielaw", "marketo")
+
+
+def _is_si7(host: str) -> bool:
+    return host == "stockinfo7.com" or host.endswith(".stockinfo7.com")
+
+
+def find_pdf_url(sess, page_url: str):
+    """
+    stockinfo7 '보기' 화면에서 원문 PDF를 찾는다 → (주소, PDF 바이트 또는 None).
+
+    💡 2026-12-22 실측: 회원 로그인 후 원문 페이지의 og:url이 증권사 PDF가 아니라
+       stockinfo7 자신의 화면(HTML 약 46KB)을 가리킨다. 화면 구조를 미리 볼 수 없어
+       iframe/embed/링크/스크립트 안의 주소를 모아 PDF로 보이는 것부터 시도한다.
+       증권사 주소면 받지 않고 넘긴다(DS 게시판 처리 등은 download_pdf가 한다).
+       못 찾으면 다음 수정에 쓸 단서(쿼리 뺀 경로만)를 담아 예외.
+    """
+    from bs4 import BeautifulSoup
+    from urllib.parse import parse_qs, unquote
+    r = sess.get(page_url, timeout=30)
+    r.raise_for_status()
+    if r.content.startswith(b"%PDF"):
+        return r.url, r.content
+    html_text = r.text
+    soup = BeautifulSoup(html_text, "html.parser")
+    raw = []
+    for tag, attr in (("iframe", "src"), ("embed", "src"), ("object", "data"),
+                      ("source", "src"), ("a", "href"), ("meta", "content")):
+        for t in soup.find_all(tag):
+            v = t.get(attr)
+            if v and ("/" in v or "." in v):
+                raw.append(v)
+    raw += re.findall(r"""https?://[^\s"'<>\\)]+""", html_text)
+    raw += re.findall(r"""["'](/[^"'\s<>]*(?:\.pdf|download|/pdf|/file)[^"'\s<>]*)["']""", html_text, re.I)
+
+    seen, cands = set(), []
+    for v in raw:
+        u = urljoin(r.url, html_mod.unescape(v.strip()))
+        q = parse_qs(urlparse(u).query)
+        for key in ("file", "url", "src"):       # pdf.js 뷰어 등: viewer.html?file=<원문>
+            if q.get(key):
+                u = urljoin(r.url, unquote(q[key][0]))
+                break
+        pu = urlparse(u)
+        host, path = (pu.hostname or ""), pu.path.lower()
+        if pu.scheme not in ("http", "https") or u in seen or u.split("#")[0] == page_url:
+            continue
+        seen.add(u)
+        if path.endswith(_SKIP_EXT) or any(h in host for h in _SKIP_HOSTS):
+            continue
+        score = (3 if host in BROKERS else 0) + (2 if ".pdf" in path else 0) + \
+                (1 if re.search(r"download|/pdf|/file|attach", path) else 0)
+        if score:
+            cands.append((score, u))
+    cands.sort(key=lambda x: -x[0])
+
+    for _, u in cands[:5]:
+        host = urlparse(u).hostname or ""
+        if host in BROKERS:
+            return u, None
+        try:
+            g = sess.get(u, timeout=40, headers={"Referer": r.url})
+        except Exception:
+            continue
+        if g.status_code == 200 and g.content.startswith(b"%PDF"):
+            return g.url, g.content
+
+    def _p(u):
+        pu = urlparse(u)
+        return f"{pu.hostname or ''}{pu.path}"
+    title = (soup.title.string or "").strip()[:60] if soup.title else ""
+    frames = [_p(urljoin(r.url, t.get("src") or t.get("data") or ""))
+              for t in soup.find_all(["iframe", "embed", "object"])][:4]
+    scripts = [_p(urljoin(r.url, t["src"])) for t in soup.find_all("script", src=True)][:6]
+    apis = sorted(set(re.findall(r"""["'](/api/[^"'\s?<>]{1,80})""", html_text)))[:6]
+    raise RuntimeError(
+        f"보기 화면에서 PDF를 못 찾았습니다 — 화면 {_p(r.url)} 제목 '{title}' · "
+        f"후보 {[_p(u) for _, u in cands[:5]]} · 프레임 {frames} · 스크립트 {scripts} · api {apis}")
 
 
 def download_pdf(sess, url: str) -> bytes:
@@ -296,18 +378,34 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
             stats["skip"] += 1
             retry.pop(rid, None)
             continue
-        if already_have(stock, broker, core):
-            stats["have"] += 1
-            retry.pop(rid, None)
-            continue
         ok, _ = is_wanted(core, "")
         if not ok:
             stats["skip"] += 1
             retry.pop(rid, None)
             continue
 
+        pdf = None
+        if _is_si7(host):
+            # 로그인 후엔 og:url이 stockinfo7 보기 화면이다 — 거기서 원문 PDF를 찾는다.
+            try:
+                url, pdf = find_pdf_url(sess, url)
+            except Exception as e:
+                stats["fail"] += 1
+                fails.setdefault("stockinfo7 보기 화면", []).append(f"#{rid} {type(e).__name__}: {e}"[:700])
+                _failed(rid)
+                continue
+            host = urlparse(url).hostname or "?"
+            broker = BROKERS.get(host, host)
+        # 증권사를 모르면(stockinfo7이 PDF를 직접 줄 때) 아는 증권사 전부와 견준다.
+        brokers = [broker] if broker in BROKERS.values() else sorted(set(BROKERS.values()))
+        if any(already_have(stock, b, core) for b in brokers):
+            stats["have"] += 1
+            retry.pop(rid, None)
+            continue
+
         try:
-            pdf = download_pdf(sess, url)
+            if pdf is None:
+                pdf = download_pdf(sess, url)
         except Exception as e:
             stats["fail"] += 1
             fails.setdefault(broker, []).append(f"#{rid} {type(e).__name__}: {e}"[:160])
@@ -336,6 +434,7 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
 
     for broker, why in fails.items():
         _warn(f"{broker} PDF {len(why)}건 실패 — 예: {why[0]}")
+    # 보기 화면 단서는 빨간불 메시지(상태 파일)에도 온전히 남긴다.
 
     # ⚠️ 빨간불 기준: 받으러 갔는데 **한 건도** 못 받은 것. 한두 건 실패는 경고로 충분하다
     #    (링크가 죽은 리포트가 섞일 수 있다). 이미 있거나 산업 노트라 받기 전에 거른 건
@@ -353,6 +452,8 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     elif stats["fail"] >= 2 and not stats["pdf"]:
         # 💡 1건 실패(BNK 한 곳 등)는 경고로 충분하다 — 12/2·12/4 빨간불이 BNK 1건 때문이었다.
         state["problem"] = (f"PDF를 {stats['fail']}건 시도해 한 건도 못 받았습니다 — "
+                            + ("stockinfo7 보기 화면에서 원문을 못 찾았습니다. "
+                               if "stockinfo7 보기 화면" in fails else "") +
                             "증권사가 러너(해외 IP)를 막았을 수 있습니다. "
                             + "; ".join(f"{b}: {w[0]}" for b, w in fails.items()))
     else:
