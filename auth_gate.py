@@ -45,7 +45,8 @@ def allowed_emails(access: dict) -> set[str]:
     raw = access.get("emails") or []
     if isinstance(raw, str):
         raw = raw.split(",")
-    return {str(e).strip().lower() for e in raw if str(e).strip()}
+    # '@'가 없는 값(예: 안내문을 그대로 붙인 것)은 계정이 아니다 — 버려서 '설정 없음'으로 드러나게 한다
+    return {str(e).strip().lower() for e in raw if "@" in str(e)}
 
 
 def is_allowed(user: dict, emails: set[str]) -> bool:
@@ -59,10 +60,20 @@ def _is_localhost() -> bool:
     return host in ("localhost", "127.0.0.1")
 
 
-def _screen(message: str) -> None:
-    st.markdown("<div style='font-size:1.15rem;font-weight:700;margin-top:3rem'>StkPro</div>",
-                unsafe_allow_html=True)
-    st.write(message)
+def _screen(message: str, note: str = "", button: tuple | None = None) -> None:
+    """화면 한가운데에 안내 한 덩어리. button = (글자, 콜백, 종류)."""
+    st.markdown("""<style>
+        .st-key-gate { min-height:70vh; justify-content:center; align-items:center; text-align:center; }
+        .st-key-gate [data-testid="stElementContainer"] { width:auto; max-width:100%; }
+    </style>""", unsafe_allow_html=True)
+    with st.container(key="gate"):
+        st.markdown("<div style='font-size:1.4rem;font-weight:700'>StkPro</div>", unsafe_allow_html=True)
+        st.text(message)
+        if note:
+            st.text(note)        # 마크다운이 아니라 글자 그대로 — 계정 주소가 링크로 바뀌지 않게
+        if button:
+            label, on_click, kind = button
+            st.button(label, on_click=on_click, type=kind)
 
 
 def require_login() -> None:
@@ -75,16 +86,18 @@ def require_login() -> None:
     if not emails:
         missing.append("access.emails")
     if missing:
-        _screen("로그인 설정이 끝나지 않아 앱을 열 수 없습니다.")
-        st.caption("Secrets에 없는 항목: " + ", ".join(missing))
+        _screen("로그인 설정이 끝나지 않아 앱을 열 수 없습니다.",
+                "Secrets에 없는 항목: " + ", ".join(missing))
         st.stop()
 
     if not st.user.is_logged_in:
-        _screen(LOGIN_MARKER)
-        st.button("구글로 로그인", on_click=st.login, type="primary")
+        _screen(LOGIN_MARKER, button=("구글로 로그인", st.login, "primary"))
         st.stop()
 
-    if not is_allowed(st.user.to_dict(), emails):
-        _screen("이 계정은 볼 수 있는 권한이 없습니다.")
-        st.button("다른 계정으로 로그인", on_click=st.logout)
+    user = st.user.to_dict()
+    if not is_allowed(user, emails):
+        # 본인 계정만 보여 준다. 허용 목록은 몇 개인지도 적지 않는다.
+        _screen("이 계정은 볼 수 있는 권한이 없습니다.",
+                f"로그인한 계정: {user.get('email') or '확인할 수 없음'}",
+                ("다른 계정으로 로그인", st.logout, "secondary"))
         st.stop()
