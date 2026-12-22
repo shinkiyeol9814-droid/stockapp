@@ -66,6 +66,7 @@ st.metric(..., delta_color="inverse")  # 여전히 초록 포함
 |------|------|
 | `app.py` | 메인 진입점, 탭 라우팅, 전역 CSS, autorefresh |
 | `auth_gate.py` | **구글 로그인 문 — 허용한 계정만 통과(`require_login`). app.py 맨 위에서 부르고, 설정이 없으면 막는다 (2026-12-22, 아래 '로그인')** |
+| `version_history.py` | **버전 번호·이력 — 천천히 올린다: 중간 번호(y)는 새 탭·새 화면급 큰 기능만, 나머지는 z, 하루 한 건, 요약은 음슴체 한 줄. 자세한 규칙은 파일 머리말 (2026-12-22 요청)** |
 | `ui_common.py` | **탭 공용 UI: `page_header`(제목+작은 새로고침) · `section_title` · `run_with_progress`(병렬 조회+0~100% 진행률)** |
 | `valuation.py` | 가치평가 탭 UI + 공유 데이터 함수(`get_hybrid_financials` 등). 재무 표·밴드는 **과거 10년 + 추정 3년**(평가방식 다섯 전부) — 앞쪽 다섯 해는 네이버가 안 줘서 DART 배치가 채운다(2026-11-26, 아래 '재무 10년') |
 | `ui_surge.py` | **거래대금 급증 스크리너 탭 — 별도 리포 `kosdaq-surge`가 만든 JSON을 읽어 그리기만 함** |
