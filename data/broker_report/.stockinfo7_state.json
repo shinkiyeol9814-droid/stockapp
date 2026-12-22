@@ -11,6 +11,6 @@
   "resolve_fail": 0,
   "missing": 9
  },
- "run_id": "50909407179",
- "problem": "리포트 id 9건이 모두 '없음'으로 왔습니다 — 사이트 주소 체계가 바뀌었거나 로그인을 요구할 수 있습니다. 예: #140156 HTTP 302 → /member/page/login"
+ "run_id": "50938456534",
+ "problem": "로그인 쿠키가 없습니다(STOCKINFO7_SESS, STOCKINFO7_SESS_SIG). 브라우저에서 stockinfo7에 로그인 → F12 → Application(애플리케이션) → Cookies → stockinfo7.com 의 express:sess / express:sess.sig 값을 GitHub Secrets STOCKINFO7_SESS / STOCKINFO7_SESS_SIG 에 다시 넣어 주세요."
 }
