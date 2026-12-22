@@ -65,6 +65,7 @@ st.metric(..., delta_color="inverse")  # 여전히 초록 포함
 | 파일 | 역할 |
 |------|------|
 | `app.py` | 메인 진입점, 탭 라우팅, 전역 CSS, autorefresh |
+| `auth_gate.py` | **구글 로그인 문 — 허용한 계정만 통과(`require_login`). app.py 맨 위에서 부르고, 설정이 없으면 막는다 (2026-12-22, 아래 '로그인')** |
 | `ui_common.py` | **탭 공용 UI: `page_header`(제목+작은 새로고침) · `section_title` · `run_with_progress`(병렬 조회+0~100% 진행률)** |
 | `valuation.py` | 가치평가 탭 UI + 공유 데이터 함수(`get_hybrid_financials` 등). 재무 표·밴드는 **과거 10년 + 추정 3년**(평가방식 다섯 전부) — 앞쪽 다섯 해는 네이버가 안 줘서 DART 배치가 채운다(2026-11-26, 아래 '재무 10년') |
 | `ui_surge.py` | **거래대금 급증 스크리너 탭 — 별도 리포 `kosdaq-surge`가 만든 JSON을 읽어 그리기만 함** |
@@ -90,6 +91,7 @@ st.metric(..., delta_color="inverse")  # 여전히 초록 포함
 | `sector_history.py` | **섹터별 등락률 일별 누적 + 업종 집계 공용 함수(`compute_sector_table`) — macro 배치가 매일 최근 10일 중 빠진 날을 채움** |
 | `sector_groups.py` | **KSIC 세분류 158개 → 투자 관점 묶음 25개 (손으로 짠 표). 화면이 쓰는 단위** |
 | `cleanup_data.py` | 날짜별 데이터 보존 기간 관리 (기본 180일) |
+| `auth_probe.py` | **인증 리디렉션 루프(ERR_TOO_MANY_REDIRECTS) 탐지기 — 쿠키를 묵혔다 다시 여는 사용자를 tick마다 흉내 내 batch-state에 기록 (2026-12-08)** |
 
 ---
 
@@ -602,7 +604,7 @@ ECOS의 `sample` 키는 **1회 10건 제한**(`ERROR-301`)이라 시계열에 �
 ### 배포 브랜치(main)에 커밋하지 않는 것
 main에 push하면 Streamlit Cloud가 **앱을 재시작**하고, 그 순간 접속하면 인증 리디렉션이 꼬일 수 있다
 (아래 '절전과 리디렉션 루프'). 그래서 앱이 읽지 않거나 자주 바뀌는 상태는 `batch-state` 브랜치에 둔다:
-급등알림 `alerted_today.json`, 실적 `last_sync.txt`, **관심종목 `favorites.json`**(별 하나에 커밋 하나 —
+급등알림 `alerted_today.json`(배치는 2026-12-10 삭제 — 아래 '급등주 알림'), 실적 `last_sync.txt`, **관심종목 `favorites.json`**(별 하나에 커밋 하나 —
 한 달 66번 재시작이었다), **배치 ON/OFF `batch_config.json`**, 그리고 2026-11-16부터 **실적 데이터 본체**
 (`q_*.json`·`index.json`). main의 `favorites.json`·`batch_config.json`은 옮기기 전 마지막 값이고, batch-state에
 파일이 없을 때만 읽는다. batch-state는 네 곳이 같이 쓰므로 배치의 push는 rebase 후 재시도한다.
@@ -625,8 +627,6 @@ main에 push하면 Streamlit Cloud가 **앱을 재시작**하고, 그 순간 접
 > - 워크플로우의 저장 단계는 **이 배치가 쓰는 파일만**(`q_*.json`·`index.json`·`last_sync.txt`) 되돌려
 >   놓는다. `favorites.json`·`batch_config.json`은 주인이 앱이라, 통째로 덮으면 배치가 도는 몇 분 사이에
 >   누른 별이 옛 값으로 되돌아간다.
-> - 급등알림 배치(`surge_batch.yml`)도 `get_today_earnings_map()`에서 실적을 읽으므로 같은 클론으로
->   같이 받는다(4.4MB — 그 워크플로우가 매번 하는 `pip install` 옆에서는 티도 안 난다).
 
 ### 정기 실행은 cron-job.org tick 하나로 (`scheduler.yml`, 2026-11-09)
 GitHub 자체 `schedule`은 **7~10시간 늦게** 돈다(실측: 18:00 예정 매크로가 01:30, 18:30 지수 PER·PBR이
@@ -711,7 +711,7 @@ GitHub 자체 `schedule`은 **7~10시간 늦게** 돈다(실측: 18:00 예정 �
 ### 휴장일엔 배치를 건너뛴다 (`market_calendar`)
 배치 대부분이 외부 크론(cron-job.org)이라 요일·공휴일 구분 없이 돈다 — 한글날(10/9)에 신고가
 분석이 Gemini를 부르고, 급등주 알림이 일요일 하루 288번 돌았다. 그래서 진입점에서
-`skip_if_closed("이름")`로 거른다: 신고가(`batch_analysis`)·급등주·실적·레포트, DART는
+`skip_if_closed("이름")`로 거른다: 신고가(`batch_analysis`)·실적·레포트, DART는
 `--watchlist` 정기 실행만(앱이 요청한 종목은 휴장일에도 돈다). 매크로는 해외 지표라 거르지 않는다.
 
 - 판정: 주말 + `holidays.KR`(2026년 1~8월 실제 KOSPI 거래일과 완전 일치, 지방선거일·제헌절 포함)
@@ -721,6 +721,17 @@ GitHub 자체 `schedule`은 **7~10시간 늦게** 돈다(실측: 18:00 예정 �
 - 수동 실행(`workflow_dispatch`)은 막지 않는다. 로컬 강제 실행은 `FORCE_RUN=1`.
 - 건너뛰어도 잃는 게 없는 구조인지 확인할 것: 실적은 SYNC_FILE, 레포트는 직전 파일명에서
   이어 읽는다. 레포트 되짚기 하한은 연휴를 고려해 "최소 직전 개장일 07:00"(`_backfill_floor`).
+
+### 급등주 알림 — 2026-12-10 삭제 (사용자: "불필요하다")
+`surge_batch.yml` · `batch_surge_alert.py`(장중 급등주 → 텔레그램 알림)를 지웠다. cron-job.org가
+약 5분마다 `run_surge_batch`로 깨우던 배치라 **리포 전체 Actions 시간의 60%**를 먹고 있었다
+(2026-12-08~10 실측: 1,366분 중 844분, 740회). 리포를 Private으로 돌릴 경우 무료 한도
+(월 2,000분)를 몇 배 넘기는 주범이었다.
+- ⚠️ cron-job.org의 `run_surge_batch` 잡은 **지우지 말 것** — 2026-12-11에 이름을 `stkbutler_tick`으로 바꿔
+  StkButler(`shinkiyeol9814-droid/stkbutler`)의 정기 실행(새벽 배치·인사이트)을 깨우는 잡으로 재활용했다.
+  이 리포와는 이제 관계없다. 자세한 건 StkButler의 README '정기 실행'.
+- batch-state의 `data/surge_alert/alerted_today.json`은 남아 있어도 아무도 안 읽는다.
+- 되살리려면 위 두 파일을 git 이력에서 꺼내면 된다(`git log --diff-filter=D -- batch_surge_alert.py`).
 
 ### 섹터 묶음 — 화면은 25개, 저장은 둘 다 (`sector_groups.py`, 2026-11-11)
 업종 분류 원천은 KIND(`corpgeneral/corpList.do`)의 '업종' 칼럼이고 **한국표준산업분류(KSIC)
@@ -1185,6 +1196,24 @@ st.plotly_chart(fig, config={
 
 ---
 
+## 로그인 (`auth_gate.py`, 2026-12-22)
+
+**Streamlit 공유 설정은 '공개', 접근 제한은 앱 안의 구글 로그인이 한다.** 공유 설정을 비공개로
+되돌리지 말 것 — 2026-12-08에 비공개로 바뀐 뒤 keep-alive가 56번 연속 실패했고(로그인 없는
+접속은 "You do not have access to this app"에서 끝난다) 앱이 12시간마다 잠들었다. 문이 앱 안에
+있으면 봇이 로그인 화면을 여는 것만으로 앱이 깨어 있다.
+
+- `require_login()`은 `st.set_page_config` 바로 다음이다. 그 위에 데이터를 그리는 코드를 두지 말 것.
+- **설정이 하나라도 없으면 막는다**(fail closed). 허용 계정은 Secrets `[access] emails`에만 두고
+  리포에 적지 않는다(공개 리포). 목록에서 빼면 로그인돼 있던 사람도 다음 rerun에 바로 막힌다.
+- 로그인 쿠키는 `cookie_secret`으로 서명돼 앱이 재시작돼도 유지된다(실측). 값을 바꾸면 전원 로그아웃된다.
+- ⚠️ **`Authlib`는 1.6.12로 고정이다.** 1.10.0은 로그인 상태에 `flow` 표식을 요구하는데 Streamlit
+  1.55가 안 넣어 콜백이 500(`MismatchingStateError`)이 된다. streamlit을 올리면 로그인을 끝까지 해 볼 것.
+- `keep_alive.yml`은 로그인 화면 문구(`LOGIN_MARKER`)가 떠야 성공이고, **로그인 없이 메뉴가 보이면
+  실패**한다 — 문이 뚫린 것을 3시간 안에 메일로 알게 된다.
+- 로컬은 `.streamlit/secrets.toml`에 `[access]` / `local_open = true`를 넣으면 건너뛴다(localhost 한정).
+- 리포가 공개라 **코드와 `data/`는 이 문과 무관하게 누구나 본다.**
+
 ## Streamlit Cloud 절전
 
 접속이 없으면 앱이 잠든다. **curl 핑으로는 깨어나지 않는다** — 잠든 상태에서도 정적 HTML이
@@ -1238,6 +1267,22 @@ st.plotly_chart(fig, config={
 사용자가 못 들어가는 경우를 잡으려고 쿠키를 켠 상태의 리디렉션 사슬(정상: 3회 → 200)을
 같이 점검한다.
 
+> ⚠️ **2026-12-08 사용자 제보: PC 크롬에서도, 휴대폰에서도 난다 — "한참 안 보다가 열면".**
+> 위의 "홈화면 앱·인앱 브라우저" 설명만으로는 PC가 안 맞는다. 재현 케이스를 모르므로
+> **탐지기를 붙였다**(`auth_probe.py` · `auth_probe.yml`, scheduler tick마다).
+> 리디렉션은 앱 코드 앞의 프록시에서 돌아 **앱 안에 로그를 심어서는 못 잡는다.**
+> - 쿠키 보관함을 30분·2·6·12·24·72시간 묵혔다가 다시 접속한다. 세션 쿠키를 들고
+>   오는 경우(keep, PC 탭 복원)와 버리고 오는 경우(drop, 휴대폰이 브라우저를 죽임)를 나눠 보고,
+>   매번 빈 보관함(fresh)으로 플랫폼 자체의 기준선도 잰다. main 최신 커밋 뒤 몇 분인지도 같이
+>   적는다 — 커밋 = 앱 재시작이라 '재시작 직후에만 나는가'가 갈린다.
+> - 기록은 **batch-state의 `auth_probe/log.jsonl`**(45일). 쿠키 값·`payload` 질의 값은 남기지
+>   않는다(공개 리포). 쿠키 보관함은 Actions 캐시에만 둔다(`.auth_probe/`는 `.gitignore`).
+> - 루프가 잡히면 빨간불 → 메일. 요약은 `python auth_probe.py --report log.jsonl`.
+> - 탐지기는 **익명** 사용자다. 그게 늘 정상인데 사용자만 계속 걸리면, 원인은 앱 주인 계정이
+>   `share.streamlit.io`에 로그인된 상태 쪽이다(그 쿠키는 우리가 재현할 수 없다).
+> - 첫 실측(2026-12-08 16:19, 로컬): 13경우 전부 4번 → 200. 정상 사슬은
+>   `303 app/` → `303 share/-/auth/app` → `303 app/-/login` → `200 app/`.
+
 ### 휴대폰에서 화면이 어둡게 나오는 것은 테마 문제가 아니다
 `config.toml`의 `base = "light"`는 **Streamlit이 칠하는 색**만 정한다. 크롬 안드로이드의
 Auto Dark Theme(설정 → 테마 → 웹 콘텐츠 어둡게)는 그 결과물을 브라우저가 한 번 더 반전시키는
@@ -1263,6 +1308,7 @@ Streamlit이 내려주는 index.html `<head>`에는 color-scheme 선언이 없�
 |----|------|
 | `GH_PAT` / `GITHUB_TOKEN` | DART 배치 요청(repository_dispatch) · `data/dart` 조회 |
 | `DATA_GO_KR_KEY` | 관세청 수출입 통계(월간 확정치 + 10일 단위 잠정치 4종) + 금투협 종합통계(매크로 수급 건전성) — **API마다 활용신청이 따로다** |
+| `[auth]` · `[access]` | 구글 로그인 설정과 허용 계정 목록 — 형식은 `auth_gate.py` 머리말. **TOML 표라서 Secrets 맨 아래에** 둘 것(위에 두면 뒤의 키들이 그 표 안으로 들어간다) |
 | `NOTION_EMBED_URL` | 기업분석 탭에 띄울 노션 DB의 웹 게시 주소 (게시하면 공개라 코드 대신 여기) |
 
 > 텔레그램 시크릿은 앱에서 더 이상 쓰지 않는다 — 뷰어 탭을 없앴고,
@@ -1278,7 +1324,7 @@ Streamlit이 내려주는 index.html `<head>`에는 color-scheme 선언이 없�
 | `FRED_API_KEY` | 신용 스프레드·미국 물가 (`macro_batch.yml`) — **선택.** 없으면 CSV만 재시도한다 |
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | 텔레그램 접속 |
 | `TELEGRAM_SESSION` / `TELEGRAM_SESSION_BATCH` | 텔레그램 세션 문자열 |
-| `SURGE_ALERT_CHAT` | 급등주 알림 대상 (초대 링크 / @유저네임 / 채널 ID) |
+| ~~`SURGE_ALERT_CHAT`~~ | 급등주 알림 대상 — **배치를 2026-12-10에 지워 이제 안 쓴다** (Secret도 지워도 된다) |
 | `EARNINGS_CHANNEL` | 실적 공시 수집 채널 |
 | `REPORT_CHANNELS_TEXT` | 레포트 텍스트 채널 (쉼표 구분) |
 | `REPORT_CHANNELS_PDF` | 레포트 PDF 채널 (쉼표 구분, 비공개 채널 ID 포함) |

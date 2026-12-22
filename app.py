@@ -6,6 +6,10 @@ from streamlit_autorefresh import st_autorefresh
 # --- 💡 [필수] 페이지 기본 설정은 무조건 코드 최상단에 위치해야 합니다! ---
 st.set_page_config(page_title="StkPro 통합 보드", page_icon="📊", layout="wide")
 
+# 허용한 구글 계정만 통과한다. 이 아래는 로그인 전에는 실행되지 않으니 순서를 바꾸지 말 것.
+from auth_gate import require_login
+require_login()
+
 # 전역 autorefresh: 앱 전체에 1개만 등록해 메뉴 전환 시 중복 타이머를 방지합니다.
 st.session_state.auto_refresh_count = st_autorefresh(
     interval=3 * 60 * 1000, key="global_auto_refresh"
