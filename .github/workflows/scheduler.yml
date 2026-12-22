@@ -58,6 +58,8 @@ jobs:
           # 연방부채는 미 재무부 공개(ET 16:00) 뒤인 KST 다음 날 08:00 — 원래 cron '0 23 * * 1-5'(UTC)와 같은 화~토
           TUE_SAT=$([ "$DOW" -ge 2 ] && [ "$DOW" -le 6 ] && echo 1 || echo 0)
 
+          # 인증 리디렉션 루프 탐지 — 쿠키를 묵혔다 다시 여는 사용자를 tick마다 흉내 낸다(auth_probe.py)
+          run auth_probe.yml
           [ $SM -eq 0 ] && [ $((SH % 3)) -eq 0 ]         && run keep_alive.yml
           [ $WEEKDAY = 1 ] && [ $SH -eq 18 ] && [ $SM -eq 0 ]  && run macro_batch.yml
           [ $WEEKDAY = 1 ] && [ $SH -eq 19 ] && [ $SM -eq 0 ]  && run dart_batch.yml

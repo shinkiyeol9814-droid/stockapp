@@ -1,0 +1,86 @@
+name: Auth redirect probe
+
+# 💡 ERR_TOO_MANY_REDIRECTS(share.streamlit.io) 재현 케이스를 잡으려는 탐지기 (2026-12-08).
+# 리디렉션은 Streamlit 앞단 프록시에서 돌아 앱 코드로는 로그를 못 남긴다. 그래서 쿠키 보관함을
+# 30분~72시간 묵혀 두었다가 다시 접속하는 "한참 안 보다가 여는 사용자"를 흉내 내고, 사슬을
+# batch-state의 auth_probe/log.jsonl에 쌓는다(main이 아니라 앱 재시작이 없다).
+# 루프가 잡히면 빨간불 → GitHub이 리포 주인에게 메일을 보낸다.
+# 요약: python auth_probe.py --report <log.jsonl>
+#
+# scheduler.yml이 30분 tick마다 깨운다. 쿠키 보관함은 Actions 캐시에만 둔다(세션 쿠키라
+# 공개 브랜치에 올리지 않는다).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auth-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install requests
+
+      - name: Restore cookie jars
+        uses: actions/cache/restore@v4
+        with:
+          path: .auth_probe
+          key: auth-probe-${{ github.run_id }}
+          restore-keys: auth-probe-
+
+      - name: Restore log (batch-state)
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+        run: |
+          URL="https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}.git"
+          WORK="$RUNNER_TEMP/state"
+          git clone --depth 1 --branch batch-state "$URL" "$WORK"
+
+      - name: Probe
+        id: probe
+        continue-on-error: true
+        run: |
+          # main 최신 커밋 시각 — 그 커밋이 앱 재시작이라 '재시작 직후에만 나는가'를 같이 본다
+          export MAIN_COMMIT_AT=$(git log -1 --format=%cI)
+          python auth_probe.py --state .auth_probe --log "$RUNNER_TEMP/state/auth_probe/log.jsonl"
+
+      - name: Save cookie jars
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .auth_probe
+          key: auth-probe-${{ github.run_id }}
+
+      - name: Save log (off the deploy branch)
+        if: always()
+        run: |
+          git config --global user.name "GitHub Action Bot"
+          git config --global user.email "action@github.com"
+          WORK="$RUNNER_TEMP/state"
+          git -C "$WORK" add auth_probe/log.jsonl
+          git -C "$WORK" commit -q -m "Auto-update: auth redirect probe log" || { echo "변경 없음"; exit 0; }
+          for i in 1 2 3 4 5; do
+            git -C "$WORK" push -q origin batch-state && { echo "push 성공 (시도 $i)"; exit 0; }
+            git -C "$WORK" pull -q --rebase origin batch-state || git -C "$WORK" rebase --abort || true
+            sleep $((i * 5))
+          done
+          echo "::error::push 실패 - 5회 재시도 후 포기"; exit 1
+
+      - name: Fail if a redirect loop was seen
+        if: steps.probe.outcome == 'failure'
+        run: |
+          echo "::error::인증 리디렉션 루프가 재현됐습니다 — batch-state의 auth_probe/log.jsonl 참고"
+          exit 1

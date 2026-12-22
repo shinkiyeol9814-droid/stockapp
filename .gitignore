@@ -47,3 +47,6 @@ data/earnings/last_sync.txt
 data/earnings/q_*.json
 data/earnings/index.json
 data/earnings/.cache/
+
+# auth_probe.py 쿠키 보관함 — Actions 캐시에만 둔다 (세션 쿠키라 공개 리포에 올리지 않는다)
+.auth_probe/
