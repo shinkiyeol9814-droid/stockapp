@@ -177,6 +177,18 @@ def update_pv() -> dict:
         import pv_source
         spot = pv_source.fetch_spot(timeout=20, tries=3)
     except Exception as e:
+        # 💡 **접속 단계 실패(연결 시간 초과·거부)는 빨간불로 올리지 않는다.**
+        # PVinsights는 GitHub 러너에서 접속이 자주 안 열린다 — 12/17·12/21(2회)·12/23(2회)에
+        # 실패했고, 15초·30초 쉬고 세 번 시도해도(fetch_spot tries=3) 2분 내내 안 열렸다.
+        # 그 사이 12/18·12/22는 정상. 주간 값(값이 바뀌는 건 몇 주에 한 번)이라 하루이틀
+        # 못 받아도 잃는 게 없는데, 실행의 절반이 실패 메일이 되던 참이다.
+        # 사이트가 아예 죽은 경우는 _FRESHNESS의 날짜 점검(70일)이 잡는다.
+        # 페이지는 받았는데 못 읽은 경우(아래)와 HTTP 오류는 지금처럼 빨간불이다.
+        import requests as _rq
+        if isinstance(e, (_rq.exceptions.ConnectionError, _rq.exceptions.Timeout)):
+            _warn(f"태양광 스팟(PVinsights) 접속 실패 — 빨간불 아님, 다음 실행에서 다시 받음: "
+                  f"{type(e).__name__}")
+            return out
         _warn(f"태양광 스팟(PVinsights) 실패: {type(e).__name__}: {e}")
         _mark_fail("태양광 스팟(PVinsights)", f"{type(e).__name__}: {e}")
         return out
