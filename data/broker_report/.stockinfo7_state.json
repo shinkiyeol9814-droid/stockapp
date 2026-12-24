@@ -1,16 +1,18 @@
 {
- "last_id": 140193,
- "retry": {},
+ "last_id": 140200,
+ "retry": {
+  "140200": 1
+ },
  "last_run": {
-  "new": 5,
+  "new": 7,
   "have": 0,
-  "skip": 3,
-  "pdf": 2,
-  "docs": 2,
-  "fail": 0,
+  "skip": 2,
+  "pdf": 4,
+  "docs": 4,
+  "fail": 1,
   "resolve_fail": 0,
   "missing": 0
  },
- "run_id": "51448216882",
+ "run_id": "51531745482",
  "backfill_done": true
 }
