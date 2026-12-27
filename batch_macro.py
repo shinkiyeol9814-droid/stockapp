@@ -6,7 +6,6 @@ ui_macro.py의 _get_*_price_history()는 화면 표시용으로 오늘자 현재
 이 스크립트는 GitHub Actions에서 매일 실행되어 오늘자 값을 각 캐시 JSON에
 append하고 커밋되도록 한다 (커밋/푸시는 워크플로우 쪽에서 처리).
 """
-import html as html_mod
 import json
 import os
 import re
@@ -437,21 +436,10 @@ def fetch_market_series() -> dict:
     return out
 
 
-# ── S&P 500 밸류에이션 (multpl) ──────────────────────────────────────────────
-# 코스피·코스닥 밴드와 같은 화면을 미국 지수로도 보려는 것. KRX처럼 일별을 주는
-# 공개 소스가 없어 multpl.com을 쓴다 — PER은 월간(1871~), PBR은 분기(1999~)다.
+# ── S&P 500 밸류에이션 (블랙록 IVV) ─────────────────────────────────────────
+# 코스피·코스닥 밴드와 같은 화면을 미국 지수로도 보려는 것. multpl.com이 2026-11-24부터
+# 죽어서 옮겼다 — 소스를 고른 이유와 정의 차이는 sp500_source.py 머리말.
 # 나스닥·다우는 무료 이력 소스가 없어 넣지 않는다(현재값만 있고 과거가 없다).
-#
-# ⚠️ 값 칸에 `&#x2002;`(엔스페이스) 같은 엔티티가 섞여 온다. 태그만 걷어내고
-# 숫자를 찾으면 그 안의 "2002"를 값으로 집는다(실제로 PBR 106행 중 다수가
-# 2002.0으로 들어왔다). 엔티티를 먼저 푼 다음 숫자를 찾아야 한다.
-_SP500_PAGES = {
-    "per": "s-p-500-pe-ratio/table/by-month",
-    "pbr": "s-p-500-price-to-book/table/by-quarter",
-}
-_SP500_ROW = re.compile(
-    r"<td[^>]*>\s*([A-Z][a-z]{2}\s+\d{1,2},\s*\d{4})\s*</td>\s*<td[^>]*>(.*?)</td>", re.S)
-_SP500_NUM = re.compile(r"-?\d+(?:\.\d+)?")
 _SP500_KEEP_DAYS = 365 * 40
 
 
@@ -461,7 +449,7 @@ def _us_closed_through() -> date:
     ⚠️ 장중에 받은 '오늘' 값을 종가처럼 저장하지 않으려는 것(2026-11-20 발견). 이 배치는
     tick이 끊겼을 때 GitHub 예비 schedule로 **미국 장중**(KST 새벽 2~3시)에 돌기도 하는데,
     그때 야후 ^GSPC 일봉의 오늘 봉은 장중 값이다 — 11/19 S&P가 7,244.89로 저장됐고 실제
-    종가는 7,175.83이었다. multpl의 이번 달 줄도 같은 날짜로 장중 PER을 준다."""
+    종가는 7,175.83이었다."""
     try:
         from zoneinfo import ZoneInfo
         now = datetime.now(ZoneInfo("America/New_York"))
@@ -472,36 +460,24 @@ def _us_closed_through() -> date:
 
 
 def fetch_sp500_valuation() -> dict:
-    """{"per": [[epoch_ms, 값], ...], "pbr": [...]}. 실패한 항목은 빼고 돌려준다."""
-    out = {}
-    for key, path in _SP500_PAGES.items():
-        try:
-            r = requests.get(f"https://www.multpl.com/{path}", headers=_UA_HEADERS, timeout=25)
-            if r.status_code != 200:
-                print(f"[sp500] {key}: HTTP {r.status_code}")
-                continue
-            i = r.text.find("<table")
-            body = r.text[i:r.text.find("</table>", i)] if i >= 0 else ""
-            rows = []
-            done = _us_closed_through()
-            for d, cell in _SP500_ROW.findall(body):
-                txt = html_mod.unescape(re.sub(r"<[^>]+>", " ", cell)).replace(",", "")
-                m = _SP500_NUM.search(txt)
-                if not m:
-                    continue
-                try:
-                    dt = datetime.strptime(re.sub(r"\s+", " ", d), "%b %d, %Y").date()
-                except ValueError:
-                    continue
-                if dt > done:          # 장이 아직 안 끝난 날의 PER은 장중 값이다
-                    continue
-                rows.append([_date_to_ms(dt), round(float(m.group()), 4)])
-            if rows:
-                rows.sort()
-                out[key] = rows
-                print(f"[sp500] {key}: {len(rows)}건 (최신 {rows[-1][1]})")
-        except Exception as e:
-            print(f"[sp500] {key} 실패: {type(e).__name__}: {e}")
+    """{"per": [[epoch_ms, 값]], "pbr": [...]}. 못 받으면 빈 dict.
+
+    접속 실패는 경고만 남긴다 — 하루 이틀 막히는 건 흔하고, 며칠 이어지면 _FRESHNESS가
+    빨간불(메일)을 낸다. 페이지는 왔는데 값을 못 읽으면 모양이 바뀐 것이라 기다려도 안
+    풀리니 바로 빨간불이다."""
+    import sp500_source
+    name = "S&P 밸류에이션(iShares)"
+    try:
+        out = sp500_source.to_series([sp500_source.fetch()])
+    except ValueError as e:
+        _warn(f"{name}: {e}")
+        _mark_fail(name, str(e))
+        return {}
+    except Exception as e:
+        _warn(f"{name} 접속 실패 — 다음 실행에서 다시 받음: {type(e).__name__}: {e}")
+        return {}
+    _mark_fail(name, None)
+    print(f"[sp500] {({k: v[-1][1] for k, v in out.items()})}")
     return out
 
 
@@ -798,7 +774,7 @@ _FRESHNESS = [
     ("공포·탐욕 지수",       _FNG_CACHE,        6),
     ("미국 연방부채",        _USDEBT_CACHE,     7),
     ("신용 스프레드(FRED)",  _CREDIT_CACHE,     6),
-    ("S&P 밸류에이션",       _SP500_CACHE,     45),   # PER 월간·PBR 분기
+    ("S&P 밸류에이션",       _SP500_CACHE,      7),   # 거래일마다, 하루 늦게
     # 월간. 넷 중 core_PCE가 가장 늦어(발표가 익월 말) 늘 70~80일이 된다 — 그 계열에
     # 맞춰 느슨하게 잡는다. FRED가 아예 막히는 건 어차피 위 _fetch_fred가 즉시 경고한다.
     ("미국 물가(FRED)",      _INFLATION_CACHE, 95),

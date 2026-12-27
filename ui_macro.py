@@ -272,8 +272,10 @@ _KST = timezone(timedelta(hours=9))
 # 배치 시각은 scheduler.yml(cron-job.org tick)을 따른다. 바꾸면 여기도 같이 고칠 것.
 _UPD_TIP = {
     "krx": "KRX 확정치. 장 마감 당일 밤 23:30 배치가 받습니다 — 그 전엔 전 거래일 값입니다.",
-    "sp500": "multpl.com (PER 월간·PBR 분기, 이번 달 값은 매일 바뀜). 미국 장 마감 뒤 "
-             "KST 08:00(화~토)과 18:00 배치가 받아, 아침 8시 이후면 전날 미국 종가 기준입니다.",
+    "sp500": "S&P 500 ETF(블랙록 IVV)의 보유 종목 기준 PER·PBR. PER은 최근 회계연도 이익 기준이고 "
+             "적자 종목은 뺍니다. 거래일마다 바뀌고 KST 08:00(화~토)·18:00 배치가 받습니다. "
+             "크게 오르내린 날은 하루 늦게 반영되기도 합니다. "
+             "2026년 12월 전은 한두 달에 한 점입니다.",
     "naver": "네이버 시세 — 원자재 10분 지연, 미국채는 실시간, 원/달러는 하나은행 고시. "
              "화면을 열 때 받고 5분간 재사용합니다. 차트의 과거 점은 거래일 종가(선물은 정산가).",
     "yahoo": "야후 시세 — 화면을 열 때 받고 5분간 재사용합니다.",
@@ -1425,10 +1427,8 @@ def _render_foreign_card(idx: str, label: str, val_df: pd.DataFrame | None, year
 @st.cache_data(ttl=3600, show_spinner=False)
 def _get_sp500_valuation() -> dict:
     """
-    S&P 500 PER·PBR — batch_macro가 multpl에서 받아 둔 파일.
-
-    코스피처럼 일별이 아니다: PER은 월간(1871~), PBR은 분기(1999~)다. 미국
-    지수는 KRX 같은 일별 공개 소스가 없어서 이게 최선이고, 화면에도 그렇게 적는다.
+    S&P 500 PER·PBR — batch_macro가 블랙록 IVV 페이지에서 받아 둔 파일(sp500_source.py).
+    2026-12-27 전은 archive.org로 되짚어 한두 달에 한 점이고, 그 뒤는 거래일마다다.
     """
     try:
         with open(_SP500_CACHE, "r", encoding="utf-8") as f:
@@ -1453,7 +1453,7 @@ def _render_sp500_band(years, span_label: str) -> None:
     st.markdown(
         "<div style='font-size:1.0rem;font-weight:700;margin:2px 0 1px;'>S&amp;P 500"
         "<span style='font-size:11px;font-weight:400;color:#888;margin-left:7px;'>"
-        "PER 월간 · PBR 분기 (multpl)</span></div>",
+        "IVV ETF 기준 (블랙록)</span></div>",
         unsafe_allow_html=True)
     cols = st.columns(3)
     for col, (field, title) in zip(cols[:2], (("per", "PER"), ("pbr", "PBR"))):
@@ -2213,11 +2213,16 @@ def _get_us_credit() -> dict:
     return out
 
 
-def _make_spread_chart(s: pd.Series, warn: float) -> go.Figure:
-    """스프레드 선 + 경계선 위 구간 배경. 모양은 물가 카드 차트와 같게 맞춘다."""
+def _make_spread_chart(s: pd.Series, warn: float, idx: pd.Series | None = None) -> go.Figure:
+    """스프레드 선 + 경계선 위 구간 배경 + S&P 500(회색 점선, 오른쪽 축).
+
+    지수를 겹치는 이유(2026-12-27 요청): 이 지표는 '지수가 버티는데 스프레드가 벌어지나'로
+    읽는데 정작 지수가 화면에 없었다. 모양은 신용잔고 카드가 지수를 겹치는 것과 같다."""
     hi, lo = float(s.max()), float(s.min())
     span = (hi - lo) or abs(hi) or 1.0
     base_y, top_y = lo - span * 0.14, hi + span * 0.10
+    if hi < warn <= top_y:
+        top_y = warn + span * 0.24      # 경계선이 천장에 붙으면 그 라벨이 잘린다
     fig = go.Figure()
     # 경계선 이상 구간 배경 먼저(layer="below") — 금리 4.6% 구간과 같은 방식.
     for x0, x1 in _yield_runs(s, thr=warn):
@@ -2245,6 +2250,16 @@ def _make_spread_chart(s: pd.Series, warn: float) -> go.Figure:
             font=dict(size=9.5, color=color),
             bgcolor="rgba(255,255,255,0.72)", borderpad=1,
         ))
+    y2 = dict(overlaying="y", visible=False, fixedrange=True)
+    if idx is not None and not idx.empty:
+        ihi, ilo = float(idx.max()), float(idx.min())
+        ispan = (ihi - ilo) or abs(ihi) or 1.0
+        y2["range"] = [ilo - ispan * 0.22, ihi + ispan * 0.16]
+        fig.add_trace(go.Scatter(
+            x=idx.index, y=idx.values, mode="lines", yaxis="y2",
+            line=dict(color=_CRD_IDX_LINE, width=1.2, dash="dot"), showlegend=False,
+            hovertemplate="S&P 500 <b>%{y:,.0f}</b><extra></extra>",
+        ))
     fig.update_layout(
         height=110, margin=dict(l=0, r=2, t=8, b=18),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
@@ -2253,17 +2268,20 @@ def _make_spread_chart(s: pd.Series, warn: float) -> go.Figure:
                    tickfont=dict(size=9, color="#888"), ticklen=0, **_year_ticks(s.index)),
         yaxis=dict(range=[base_y, top_y], showgrid=False, zeroline=False,
                    fixedrange=True, showticklabels=False),
+        yaxis2=y2,
         annotations=notes,
     )
     return fig
 
 
-def _render_credit_card(key: str, name: str, s: pd.Series) -> None:
+def _render_credit_card(key: str, name: str, s: pd.Series,
+                        idx: pd.Series | None = None) -> None:
     with st.container(key=f"mcard_crd_{key}"):
-        _credit_card_body(key, name, s)
+        _credit_card_body(key, name, s, idx)
 
 
-def _credit_card_body(key: str, name: str, s: pd.Series) -> None:
+def _credit_card_body(key: str, name: str, s: pd.Series,
+                      idx: pd.Series | None = None) -> None:
     if s is None or len(s) < 5:
         st.markdown(f"<div style='font-size:11px;color:#888;'>{name}</div>"
                     f"<div style='font-size:18px;font-weight:700;color:#ccc;'>N/A</div>",
@@ -2299,19 +2317,25 @@ def _credit_card_body(key: str, name: str, s: pd.Series) -> None:
     )
     # 카드 밑 설명("투기등급 회사채 − 국채")은 뺐다 — 섹션 캡션이 이미 OAS가
     # 무엇인지 말하고 카드 제목이 등급을 말해, 같은 얘기를 세 번 하고 있었다.
-    st.plotly_chart(_make_spread_chart(s, warn), use_container_width=True,
+    st.plotly_chart(_make_spread_chart(s, warn, idx), use_container_width=True,
                     config={"displayModeBar": False, "scrollZoom": False, "staticPlot": False})
 
 
 _CREDIT_HELP = """
-- 절대 수준보다 **방향과 속도**를 본다. 같은 4%라도 벌어지는 중인지 좁혀지는 중인지가 다르다.
-- **지수 하락 + 스프레드 조용** → 증시 안쪽 수급 조정. 신용 쪽은 아직 멀쩡하다는 뜻이라
-  낙폭이 과하면 되돌림 쪽에 무게가 실린다.
-- **지수 버팀 + 스프레드 확대** → 가장 위험한 조합. 채권이 먼저 경고하는 경우가 많다.
-- **하이일드만 확대** → 저신용·한계기업 문제. **투자등급까지 확대** → 시스템 문제로 번진 것이라
-  두 장을 나란히 둔다.
-- 배지 색은 앱 규칙대로 낮으면 파랑·높으면 빨강이다 — **좋고 나쁨이 아니라 올랐다/내렸다**를
-  말한다. 좋고 나쁨은 위 문장이 말한다.
+**스프레드** = 회사가 돈을 빌릴 때 미국 국채보다 더 내야 하는 이자. 오르면 빌려주는 쪽이
+부도를 더 걱정한다는 뜻이고, 내리면 걱정이 줄었다는 뜻이다.
+
+- **하이일드**: 신용등급이 낮은 회사의 채권. 떼일 위험이 커서 이자가 높고, 불안할 때 먼저 움직인다.
+- **투자등급**: 신용이 좋은 회사의 채권. 이쪽까지 같이 오르면 일부 회사가 아니라 시장 전체의 문제다.
+
+| S&P 500 (점선) | 스프레드 (보라) | 뜻 |
+|---|---|---|
+| 오름 | 내림·잠잠 | 편안한 상태 |
+| 내림 | 잠잠 | 주식만 조정 중, 회사 자금 사정은 괜찮음 |
+| **버팀·오름** | **오름** | **주의 — 채권 쪽이 먼저 걱정하기 시작함** |
+| 내림 | 오름 | 주식과 채권이 함께 불안함 |
+
+높이보다 **방향과 속도**를 본다. 늘 맞는 신호는 아니다.
 """
 
 
@@ -2324,14 +2348,18 @@ def _render_credit_section() -> None:
     span_label = section_title_select("신용 스프레드", _CREDIT_PERIODS, key="crd", index=1)
     years = _CREDIT_PERIODS[span_label]
     # 값이 "3.48%"라 무엇인지는 한 줄 남긴다 — 회색 구간의 뜻도 같이.
-    st.caption("회사채 − 국채 금리차 · 회색은 경계선 이상")
+    st.caption("회사채 − 국채 금리차 · 회색 점선 S&P 500 · 회색 바탕은 경계선 이상")
+    spx = _get_compare_series().get("sp500")
     cols = st.columns(2)
     for i, (key, name) in enumerate(_CREDIT_ITEMS):
         with cols[i % 2]:
             s = data.get(key)
             if s is not None and years:
                 s = s[s.index >= s.index[-1] - pd.DateOffset(years=years)]
-            _render_credit_card(key, name, s)
+            idx = None
+            if spx is not None and s is not None and not s.empty:
+                idx = spx[(spx.index >= s.index[0]) & (spx.index <= s.index[-1])]
+            _render_credit_card(key, name, s, idx)
     with st.expander("읽는 법"):
         st.markdown(_CREDIT_HELP)
 
