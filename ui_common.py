@@ -73,12 +73,17 @@ def _text_px(s: str) -> float:
 
 
 def pad_tap_target(text: str, width_px: int = NAME_COL_PX) -> str:
-    """셀 폭만큼 보이지 않는 공백을 덧대 탭 영역을 넓힌다(위 머리말 참고)."""
+    """셀 폭만큼 보이지 않는 공백을 덧대 탭 영역을 넓힌다(위 머리말 참고).
+    돌려주는 값은 URL 프래그먼트에 바로 붙이는 용도다.
+
+    ⚠️ `+`는 %2B로 바꿔 보낸다. Streamlit LinkColumn이 글자를 되뽑을 때 `+`를 공백으로
+    바꾼 뒤 디코딩해서(1.55 번들 실측) 노션 등급 `B+`가 `B`로 보였다(2026-12-27 제보)."""
     t = str(text)
     if not t:
         return t
     need = width_px - 8 - _text_px(t)      # 8 = 셀 좌우 여백(실측 7) + 여유
-    return t + " " * max(0, min(80, int(need / _SPACE_PX) + 1))
+    t += " " * max(0, min(80, int(need / _SPACE_PX) + 1))
+    return t.replace("%", "%25").replace("+", "%2B")
 
 
 def naver_link(code, name=None, width_px: int = NAME_COL_PX) -> str:
