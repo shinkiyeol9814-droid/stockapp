@@ -146,6 +146,13 @@ def fetch_spot(timeout: int = 15, tries: int = 1) -> dict:
                 raise
             time.sleep(15 * attempt)      # 15초, 30초 …
     r.raise_for_status()
+    # 💡 200인데 **가격표가 아예 없는 페이지**(사이트 오류·점검 화면)는 접속 실패와 같게 본다.
+    # 2026-12-29 04:42 KST 실행이 이런 페이지를 받아 '둘 다 못 읽음'으로 빨간불이 됐고,
+    # 같은 날 아침 브라우저로 열면 "upstream connect error … remote connection failure"만 떴다.
+    # 표 구조·품목명이 바뀐 경우는 'Spot Price' 제목은 남으므로 지금처럼 빨간불이다.
+    if "Spot Price" not in r.text:
+        raise requests.exceptions.ConnectionError(
+            f"가격표 없는 페이지(HTTP {r.status_code}, {len(r.text)}자) — 사이트 오류·점검 화면으로 봄")
     out = parse(r.text)
     out["at"] = datetime.now(KST)
     return out
