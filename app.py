@@ -221,6 +221,11 @@ st.markdown("""
             overflow: hidden !important;
             pointer-events: none !important;
         }
+
+        /* 8. '서버가 지금 그린 메뉴' 표시(srv-menu)는 아래 메뉴 감시 스크립트만 읽는다. */
+        [data-testid="stElementContainer"]:has(.srv-menu) {
+            display: none !important;
+        }
     </style>
 """, unsafe_allow_html=True)
 
@@ -300,6 +305,9 @@ menu = option_menu(
     }
 )
 
+# 서버가 실제로 그리는 메뉴. 아래 감시 스크립트가 화면의 빨간 버튼과 맞는지 견준다.
+st.markdown(f"<span class='srv-menu'>{menu}</span>", unsafe_allow_html=True)
+
 # 버전 기록 — 메뉴 바로 아래 좌측에 작게. 누르면 팝업으로 펼쳐진다.
 # st.columns로 감싸면 모바일에서 세로로 쌓이며 전체 폭을 먹으므로 그냥 둔다.
 render_version_badge()
@@ -318,10 +326,33 @@ render_version_badge()
 #    문서만 새로 만들어지면 아무도 다시 주입하지 않아 → "8개가 한 줄".
 # 그래서 감시를 멈추지 않고(가볍다: 0.4초마다 확인 몇 개), 스타일이 없으면 다시 넣고,
 # iframe 높이가 실제 내용과 다르면 직접 맞춘다.
+#
+# ⚠️ "메뉴를 눌렀는데 한 번씩 씹힌다"(2026-12-29) — 빨간 버튼은 옮겨 갔는데 본문은 이전 탭 그대로.
+# 버튼 색은 메뉴 iframe이 혼자 바꾸고, 서버 연결이 끊긴 동안의 클릭은 Streamlit이 버린다
+# (sendMessage가 콘솔에 오류만 남긴다. 재연결돼도 다시 요청하지 않는다). 휴대폰은 다른 앱에 다녀오면
+# 연결이 끊겨 있어서, 돌아오자마자 누르면 걸린다. 그래서 resend()가 버튼과 srv-menu가 어긋난 채
+# 앱이 쉬고 있으면 그 버튼을 한 번 더 눌러 준다.
 # ==========================================
 components.html("""
 <script>
 (function() {
+    var want = '', since = 0, tries = 0, wasDown = false;
+    function resend(mainDoc, fdoc) {
+        var active = fdoc.querySelector('ul.nav a.nav-link.active');
+        var drawn = mainDoc.querySelector('.srv-menu');
+        var app = mainDoc.querySelector('[data-testid="stApp"]');
+        if (!active || !drawn || !app) return;
+        var name = active.textContent.trim(), now = Date.now();
+        if (name === drawn.textContent.trim()) { want = ''; wasDown = false; return; }
+        if (name !== want) { want = name; since = now; tries = 0; }
+        if (app.getAttribute('data-test-connection-state') !== 'CONNECTED') { wasDown = true; return; }
+        // 실행 중이면 클릭이 이미 닿은 것이다 — 기다린다
+        if (app.getAttribute('data-test-script-state') !== 'notRunning') { since = now; return; }
+        // 끊겼다 막 붙었으면 바로, 아니면 응답이 올 시간을 준 뒤에. 끝없이 누르지는 않는다.
+        if (tries >= 20 || (!wasDown && now - since < (tries ? 3000 : 1500))) return;
+        wasDown = false; since = now; tries += 1;
+        active.click();
+    }
     function ensure() {
         try {
             var mainDoc = (window.parent || window).document;
@@ -344,6 +375,7 @@ components.html("""
             }
             // 메뉴가 아직 그려지지 않았으면(로딩 중) 높이를 건드리지 않는다
             if (!fdoc.querySelector('ul.nav li')) return;
+            resend(mainDoc, fdoc);
             var need = Math.ceil(fdoc.body.scrollHeight);
             var cur = Math.round(frame.getBoundingClientRect().height);
             if (need > 0 && Math.abs(need - cur) > 1) {
