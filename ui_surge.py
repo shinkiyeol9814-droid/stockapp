@@ -14,7 +14,12 @@ ui_surge.py — 거래대금 급증 스크리너 탭.
   slots.{slot}.hits.{코드} = [배수, 시장 내 대금순위, 등급, 현재가, 등락률, 거래대금(억), 회전율%]
   stocks.{코드} = {n, m(K/Q), p, c, v(억), cap(억), turn, news[제목,언론사,URL,시각], k[[시,고,저,종]...]}
 
-━━ 투신 수급 화면 (2026-11-04, 같은 리포의 '투신 수급' 탭을 옮긴 것) ━━
+━━ 수급 화면 — 투신 | 개인 | 외국인 (개인·외국인은 2026-12-29) ━━
+투신은 kosdaq-surge가, 개인·외국인은 이 리포의 investor_flow.py(flow_batch.yml)가 만든다. 개인·외국인은
+이 앱에만 보여 달라는 요청이라 kosdaq-surge 사이트에는 없다. 결과는 batch-state 브랜치의 data/flow에
+있고 구조는 investor_flow.py 머리말에 있다. 세 화면은 같은 표(_render_flow)를 쓰고, 다른 점은 _FLOW에 모았다.
+
+투신 (2026-11-04, kosdaq-surge의 '투신 수급' 탭을 옮긴 것)
 시총 300억~1조에서 투신이 많이 산 종목(오늘 많이 산)·연속 순매수 종목을 KRX 장 마감 뒤 확정치로 뽑은
 결과(data/flow/index.json, data/flow/{기준일}.json — 구조는 kosdaq-surge/surge/flow.py 머리말)를 그린다.
   stocks.{코드} = {n, m, p 종가, c 등락률, cap 시총(억), net 그날 순매수(억), pct 시총 대비(%),
@@ -71,15 +76,40 @@ def _get_day(day: str, updated: str):
     return _fetch(f"days/{day}.json")
 
 
+# 개인·외국인 수급은 이 리포의 batch-state 브랜치에 있다(investor_flow.py). raw는 CDN이 몇 분 늦어
+# 토큰이 있으면 Contents API를 먼저 쓴다 — earnings_store와 같은 이유.
+_REPO = "shinkiyeol9814-droid/stockapp"
+
+
+def _fetch_state(path: str):
+    try:
+        tok = st.secrets.get("GH_PAT") or st.secrets.get("GITHUB_TOKEN", "")
+    except Exception:            # secrets.toml이 없는 로컬
+        tok = ""
+    raw = (f"https://raw.githubusercontent.com/{_REPO}/batch-state/data/flow/{path}", {})
+    api = (f"https://api.github.com/repos/{_REPO}/contents/data/flow/{path}?ref=batch-state",
+           {"Accept": "application/vnd.github.raw", **({"Authorization": f"token {tok}"} if tok else {})})
+    last = None
+    for url, headers in ([api, raw] if tok else [raw, api]):
+        try:
+            r = requests.get(url, headers=headers, timeout=8)
+            if r.status_code == 200:
+                return r.json()
+            last = RuntimeError(f"HTTP {r.status_code}")
+        except Exception as e:
+            last = e
+    raise last
+
+
 @st.cache_data(ttl=300, show_spinner=False)
-def _get_flow_index():
-    """투신 수급 일자 목록 {ver, updated, days: [{d, t, k}]} — 최신 일자가 앞."""
-    return _fetch("flow/index.json")
+def _get_flow_index(kind: str = "inv"):
+    """수급 일자 목록 {ver, updated, days: [{d, ...}]} — 최신 일자가 앞. kind는 _FLOW의 키."""
+    return _fetch("flow/index.json") if kind == "inv" else _fetch_state("index.json")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _get_flow_day(day: str, updated: str):
-    return _fetch(f"flow/{day}.json")
+def _get_flow_day(day: str, updated: str, kind: str = "inv"):
+    return _fetch(f"flow/{day}.json") if kind == "inv" else _fetch_state(f"{kind}/{day}.json")
 
 
 # ── 화면 조각 ────────────────────────────────────────────────────────────────
@@ -285,14 +315,31 @@ def _active_text(picks, mkt, g, d, n) -> str:
     return " · ".join(parts)
 
 
-# ── 투신 수급 ────────────────────────────────────────────────────────────────
-# 원본 화면(kosdaq-surge docs/app.js renderFlow)과 같은 열·같은 기본 순서(시총 대비 큰 순).
-_FTABS = {"t": "오늘 많이 산", "k": "연속 순매수"}
+# ── 수급 (투신 | 개인 | 외국인) ──────────────────────────────────────────────
+# 투신은 원본 화면(kosdaq-surge docs/app.js renderFlow)과 같은 열·같은 기본 순서(시총 대비 큰 순).
+# 개인·외국인은 파는 쪽도 봐야 쓸모가 있어 목록이 넷이다(sell = 파는 쪽 목록).
+_FTABS2 = {"b": "많이 산", "s": "많이 판", "kb": "연속 순매수", "ks": "연속 순매도"}
+_FLOW = {
+    "inv": dict(name="투신", tabs={"t": "오늘 많이 산", "k": "연속 순매수"}),
+    "ind": dict(name="개인", tabs=_FTABS2),
+    "for": dict(name="외국인", tabs=_FTABS2),
+}
+_SELL_TABS = {"s", "ks"}
+
+
+def _in_tab(x: dict, tab: str) -> bool:
+    """투신은 t·k 칸이 1인지, 개인·외국인은 l 목록에 들었는지."""
+    return tab in x["l"] if "l" in x else bool(x.get(tab))
+
+
 # 시총 대비 단계 — box_pct(설정, 0.3%) 이상 연하게, 0.5% 중간, 1% 진하게. 원본 app.js PILL과 같은 값.
 _PILL = (0.5, 1.0)
 _PILL_STYLE = {1: "background-color:rgba(239,83,80,0.14);color:#c62828;font-weight:600",
                2: "background-color:rgba(239,83,80,0.7);color:#fff;font-weight:600",
                3: f"background-color:{_UP};color:#fff;font-weight:700"}
+_PILL_SELL = {1: "background-color:rgba(21,101,192,0.12);color:#1565C0;font-weight:600",
+              2: "background-color:rgba(21,101,192,0.65);color:#fff;font-weight:600",
+              3: f"background-color:{_DOWN};color:#fff;font-weight:700"}
 _FLOW_SORT = {"시총 대비": "pct", "순매수": "net", "매수일": "bd", "연속": "st",
               "누적": "sum", "등락률": "c", "시총": "cap"}
 _FLOW_SORT_OPTS = [f"{name} {d}" for name in _FLOW_SORT for d in ("높은순", "낮은순")]
@@ -349,8 +396,25 @@ def _flow_rules_html(c: dict) -> str:
     )
 
 
+def _flow_rules2_html(c: dict, who: str) -> str:
+    """개인·외국인 기준 설명 — 숫자는 결과 파일의 criteria를 따른다."""
+    scope = "외국인은 KRX의 외국인과 기타외국인을 더한 값이다. " if who == "외국인" else ""
+    return (
+        f'<div style="font-size:12.5px;color:#555;line-height:1.6;">'
+        f'대상은 <b>코스피·코스닥 시총 {_won(c["min_cap"])} 이상</b>. {scope}KRX 투자자별 순매수로, 평일 18:30에 1차로 받고 '
+        f'23:30에 다시 받아 확정한다.'
+        f'<div style="margin-top:4px;"><b>많이 산 · 많이 판</b> — 기준일 순매수(순매도)가 시가총액의 '
+        f'<b>{c["min_pct"]:g}%</b> 이상이거나 <b>{c["big_net"]:,}억</b> 이상.</div>'
+        f'<div><b>연속 순매수 · 연속 순매도</b> — <b>{c["streak"]}일</b> 이상 이어졌거나 최근 '
+        f'<b>{c["days"]}거래일</b> 중 <b>{c["buy_days"]}일</b> 이상이면서, 그 기간 누적이 시가총액의 '
+        f'<b>{c["sum_pct"]:g}%</b> 또는 <b>{c["big_sum"]:,}억</b> 이상.</div>'
+        f'<div style="margin-top:4px;">막대는 최근 {c["days"]}거래일 {who} 순매수 — 위로 빨강은 순매수, '
+        f'아래로 파랑은 순매도.</div></div>'
+    )
+
+
 def _flow_bars_uri(s: list):
-    """최근 N거래일 투신 순매수 막대(위 빨강·아래 파랑) SVG — 원본 flowBars와 같은 모양.
+    """최근 N거래일 순매수 막대(위 빨강·아래 파랑) SVG — 원본 flowBars와 같은 모양.
     st.dataframe은 셀에 HTML을 못 넣고 BarChartColumn은 한 색이라, 이미지(data URI)로 넣는다."""
     if not s:
         return None
@@ -376,16 +440,19 @@ def _pill_tier(p: float, box: float) -> int:
     return 3 if p >= _PILL[1] else 2 if p >= _PILL[0] else 1 if p >= box else 0
 
 
-def _render_flow_table(rows: list, nd: int, box: float) -> None:
+def _render_flow_table(rows: list, nd: int, box: float, who: str = "투신", sell: bool = False) -> None:
+    """sell이면 파는 쪽 목록 — 매수일·연속 칸이 '판 날'을 센다."""
+    act = "순매도" if sell else "순매수"
+    streak = (lambda v: -v if v < 0 else None) if sell else (lambda v: v if v > 0 else None)
     df = pd.DataFrame([{
         "종목": naver_link(r["code"], r.get("n")),
         "노션": str(r.get("n") or ""),        # 아래에서 링크로 바꾼다
         "추이": _flow_bars_uri(r.get("s")),
-        "3개월": [k[3] for k in (r.get("ohlc") or [])] or None,
+        "3개월": (r.get("px") or [k[3] for k in (r.get("ohlc") or [])]) or None,
         "순매수(억)": float(r.get("net") or 0),
         "시총 대비": float(r.get("pct") or 0),
-        "매수일": int(r.get("bd") or 0),
-        "연속": float(r["st"]) if r.get("st") else None,      # 0일은 빈칸(원본은 '–')
+        "매수일": int(r.get("sd" if sell else "bd") or 0),
+        "연속": streak(float(r.get("st") or 0)),              # 0일은 빈칸(원본은 '–')
         "누적(억)": float(r.get("sum") or 0),
         "종가": float(r.get("p") or 0),
         "등락률": float(r.get("c") or 0),
@@ -397,13 +464,13 @@ def _render_flow_table(rows: list, nd: int, box: float) -> None:
         "종목": naver_name_column("종목", width=110,
                                   help="누르면 네이버 금융 종목 페이지가 열립니다"),
         "노션": notion_grade_column(),
-        "추이": cc.ImageColumn("투신 순매수 추이", width=100,
+        "추이": cc.ImageColumn(f"{who} 순매수 추이", width=100,
                               help=f"최근 {nd}거래일 — 위 빨강 순매수, 아래 파랑 순매도"),
         "3개월": cc.LineChartColumn("3개월 종가"),
         "순매수(억)": cc.NumberColumn("순매수(억)", format="%+,.1f", width="small"),
         "시총 대비": cc.NumberColumn("시총 대비", format="%.2f%%", width="small"),
-        "매수일": cc.NumberColumn("매수일", format=f"%d/{nd}", width="small",
-                                help=f"최근 {nd}거래일 중 투신이 순매수한 날"),
+        "매수일": cc.NumberColumn("매도일" if sell else "매수일", format=f"%d/{nd}", width="small",
+                                help=f"최근 {nd}거래일 중 {who}이 {act}한 날"),
         "연속": cc.NumberColumn("연속", format="%d일", width="small"),
         "누적(억)": cc.NumberColumn("누적(억)", format="%+,.1f", width="small"),
         "종가": cc.NumberColumn("종가", format="%,d", width="small"),
@@ -412,8 +479,8 @@ def _render_flow_table(rows: list, nd: int, box: float) -> None:
     }
 
     def pct_style(v):
-        t = _pill_tier(v, box)
-        return _PILL_STYLE[t] if t else f"color:{_clr(v)}"
+        t = _pill_tier(-v if sell else v, box)
+        return (_PILL_SELL if sell else _PILL_STYLE)[t] if t else f"color:{_clr(v)}"
 
     styled = (df.style
               .map(lambda v: f"color:{_clr(v)};font-weight:700", subset=["순매수(억)"])
@@ -425,17 +492,18 @@ def _render_flow_table(rows: list, nd: int, box: float) -> None:
                  height=min(len(df) * 35 + 38, 760))
 
 
-def _render_flow() -> None:
+def _render_flow(kind: str = "inv") -> None:
+    who, tabs = _FLOW[kind]["name"], _FLOW[kind]["tabs"]
     try:
-        fidx = _get_flow_index()
+        fidx = _get_flow_index(kind)
     except Exception as e:
-        st.error(f"❌ 투신 수급 데이터를 가져오지 못했습니다: {type(e).__name__}")
+        st.error(f"❌ {who} 수급 데이터를 가져오지 못했습니다: {type(e).__name__}")
         return
     fdays = fidx.get("days") or []
     if not fdays:
-        st.info("아직 모인 투신 수급 데이터가 없습니다.")
+        st.info(f"아직 모인 {who} 수급 데이터가 없습니다.")
         return
-    st.caption(f"KRX 투자자별 순매수(투신) 장 마감 뒤 확정치 · 갱신 {fidx.get('updated', '-')}")
+    st.caption(f"KRX 투자자별 순매수({who}) · 장 마감 뒤 하루치 · 갱신 {fidx.get('updated', '-')}")
 
     from datetime import date
     by_day = {d["d"]: d for d in fdays}
@@ -444,47 +512,58 @@ def _render_flow() -> None:
     def _day_label(d):
         return f"{d[5:]} ({_WD[date.fromisoformat(d).weekday()]})"
 
+    # 투신·개인·외국인을 오가도 보던 기준일이 유지되게 한다(그 화면에 그날이 없으면 최신일).
+    kday, ktab = ("flow_day", "flow_tab") if kind == "inv" else (f"flow_day_{kind}", f"flow_tab_{kind}")
+    if st.session_state.get("flow_kind_prev") != kind:
+        prev = st.session_state.get("flow_day_last")
+        st.session_state[kday] = prev if prev in by_day else fdays[0]["d"]
+        st.session_state["flow_kind_prev"] = kind
+
     # 일자 선택 + 목록 버튼 한 줄 — 거래대금 급증 화면의 surge_bar와 같은 모양(app.py CSS 3-2)
     with st.container(key="flow_bar", horizontal=True, vertical_alignment="center", gap="small"):
-        day = st.selectbox("기준일", list(by_day), format_func=_day_label, key="flow_day",
+        day = st.selectbox("기준일", list(by_day), format_func=_day_label, key=kday,
                            label_visibility="collapsed", width=130)
         try:
-            f = _get_flow_day(day, fidx.get("updated", ""))
+            f = _get_flow_day(day, fidx.get("updated", ""), kind)
         except Exception as e:
             st.error(f"❌ {day} 데이터를 가져오지 못했습니다: {type(e).__name__}")
             return
         stocks = f.get("stocks", {})
-        counts = {k: sum(1 for x in stocks.values() if x.get(k)) for k in _FTABS}
-        tab = st.segmented_control("목록", list(_FTABS), default="t", key="flow_tab",
-                                   format_func=lambda k: f"{_FTABS[k]} ({counts[k]})",
-                                   label_visibility="collapsed") or "t"
-    disable_keyboard("flow_day")
+        counts = {k: sum(1 for x in stocks.values() if _in_tab(x, k)) for k in tabs}
+        first = next(iter(tabs))
+        tab = st.segmented_control("목록", list(tabs), default=first, key=ktab,
+                                   format_func=lambda k: f"{tabs[k]} ({counts[k]})",
+                                   label_visibility="collapsed") or first
+    st.session_state["flow_day_last"] = day
+    disable_keyboard(kday)
+    sell = tab in _SELL_TABS
 
     c = f.get("criteria", {})
     if c:
-        with st.expander("투신 수급 기준", expanded=False):
+        with st.expander(f"{who} 수급 기준", expanded=False):
             try:
-                st.markdown(_flow_rules_html(c), unsafe_allow_html=True)
+                st.markdown(_flow_rules_html(c) if kind == "inv" else _flow_rules2_html(c, who),
+                            unsafe_allow_html=True)
             except Exception as e:
                 # 💡 이 펼침은 '설명'일 뿐인데 KeyError 하나로 탭 전체가 빨간 트레이스백이
                 # 됐다(2026-11-11, 원본이 criteria를 ver 4로 바꿔 min_mcap이 사라짐).
                 # 원본 리포는 예고 없이 모양을 바꾸므로, 여기서만 접고 표는 그린다.
                 st.caption(f"기준 표기를 읽지 못했습니다 ({type(e).__name__}) — 아래 표는 정상입니다.")
-                print(f"[ui_surge] 투신 기준 표기 실패: {type(e).__name__}: {e} / criteria={c}")
+                print(f"[ui_surge] {who} 기준 표기 실패: {type(e).__name__}: {e} / criteria={c}")
 
     # 제목 고정 — 이유는 _sort_filter_controls 참고
     with st.expander("정렬 · 필터", expanded=False, key="flow_sf"):
         picks = st.multiselect("정렬 기준 (고른 순서가 우선순위)", _FLOW_SORT_OPTS, key="flow_sortkeys",
-                               placeholder="기본: 시총 대비 순매수 큰 순")
+                               placeholder=f"기본: 시총 대비 {'순매도' if sell else '순매수'} 큰 순")
         mkt = st.segmented_control("시장", ["전체", "코스피", "코스닥"], default="전체",
                                    key="flow_mkt") or "전체"
     disable_keyboard("flow_sortkeys")
 
-    rows = [{"code": code, **x} for code, x in stocks.items() if x.get(tab)]
+    rows = [{"code": code, **x} for code, x in stocks.items() if _in_tab(x, tab)]
     total = len(rows)
     if mkt != "전체":
         rows = [r for r in rows if r.get("m") == ("K" if mkt == "코스피" else "Q")]
-    rows.sort(key=lambda r: -(r.get("pct") or 0))
+    rows.sort(key=lambda r: (r.get("pct") or 0) * (1 if sell else -1))
     seen, keys = set(), []
     for p in picks:
         name, d = p.rsplit(" ", 1)
@@ -501,9 +580,10 @@ def _render_flow() -> None:
                         + ([f"{mkt}만"] if mkt != "전체" else []))
     st.markdown(
         f"<div style='font-size:12.5px;color:#666;margin:2px 0 6px;'>"
-        f"{_FTABS[tab]} <b>{len(rows)}</b>종목"
+        f"{tabs[tab]} <b>{len(rows)}</b>종목"
         + (f" (필터 전 {total})" if len(rows) != total else "")
-        + f" · 기준일 {base[5:]} ({wd}) 장 마감 뒤 확정치"
+        + f" · 기준일 {base[5:]} ({wd}) "
+        + ("장 마감 뒤 확정치" if f.get("final", True) else "1차 집계 (23:30에 확정)")
         + (f"<div style='color:#c98a00;margin-top:2px;'>아직 {nd}거래일치만 모였다 — "
            f"매수일·연속일은 {nd}일 안에서 센 값이다.</div>" if nd < c.get("days", nd) else "")
         + (f"<div style='color:#555;margin-top:2px;'>적용 중: {html.escape(active)}</div>" if active else "")
@@ -513,9 +593,10 @@ def _render_flow() -> None:
     if not rows:
         st.info("이 조건에 해당하는 종목이 없습니다.")
         return
-    _render_flow_table(rows, nd, c.get("box_pct", 0.3))
+    _render_flow_table(rows, nd, c.get("box_pct", 0.3), who, sell)
     st.caption(f"정렬 · 필터 순서로 표시 · 열 머리글을 누르면 그 열로 다시 정렬 · "
-               f"투신 순매수는 KRX 정보데이터시스템 확정치 · 수집 리포 [kosdaq-surge]({_SITE})")
+               f"{who} 순매수는 KRX 정보데이터시스템"
+               + (f" 확정치 · 수집 리포 [kosdaq-surge]({_SITE})" if kind == "inv" else ""))
 
 
 def render_surge():
@@ -527,11 +608,14 @@ def render_surge():
         clear_notion_cache()          # 노션에서 등급을 고쳤을 때 바로 반영되게
         st.rerun()
 
-    # 원본 사이트처럼 두 화면 — 거래대금 급증(장중 4번) / 투신 수급(장 마감 뒤 하루 1번)
-    view = st.segmented_control("화면", ["거래대금 급증", "투신 수급"], default="거래대금 급증",
+    # 두 화면 — 거래대금 급증(장중 4번) / 수급(장 마감 뒤). 수급은 투신 | 개인 | 외국인으로 나뉜다.
+    view = st.segmented_control("화면", ["거래대금 급증", "수급"], default="거래대금 급증",
                                 key="surge_view", label_visibility="collapsed") or "거래대금 급증"
-    if view == "투신 수급":
-        _render_flow()
+    if view == "수급":
+        kind = st.segmented_control("투자자", list(_FLOW), default="inv", key="flow_kind",
+                                    format_func=lambda k: _FLOW[k]["name"],
+                                    label_visibility="collapsed") or "inv"
+        _render_flow(kind)
         return
 
     try:

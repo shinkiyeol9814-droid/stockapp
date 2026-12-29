@@ -66,7 +66,7 @@ jobs:
           # 지수 PER·PBR만 23:30이다 — KRX가 장 마감 당일 늦은 저녁에야 올린다(실측은
           # index_valuation.py 머리 주석). 18:30에 받으면 PER·PBR이 0으로 저장된다.
           [ $WEEKDAY = 1 ] && [ $SH -eq 23 ] && [ $SM -eq 30 ] && run index_valuation.yml
-          # 개인·외국인 종목별 수급 — 18:30에 1차, 23:30에 다시 받아 확정(investor_flow.py)
-          [ $WEEKDAY = 1 ] && [ $SM -eq 30 ] && { [ $SH -eq 18 ] || [ $SH -eq 23 ]; } && run flow_batch.yml
+          # 개인·외국인 종목별 수급 — 18:30에 1차(19:30은 못 받았을 때만 받는다), 23:30에 확정(investor_flow.py)
+          [ $WEEKDAY = 1 ] && [ $SM -eq 30 ] && { [ $SH -eq 18 ] || [ $SH -eq 19 ] || [ $SH -eq 23 ]; } && run flow_batch.yml
           [ $TUE_SAT = 1 ] && [ $SH -eq 8 ]  && [ $SM -eq 0 ]  && run macro_batch.yml -f only=us_debt
           exit 0

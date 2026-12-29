@@ -16,7 +16,7 @@ KRX 정보데이터시스템 [12010] 투자자별 순매수상위종목(날짜·
 ━━ 언제 ━━
 평일 18:30에 1차, 23:30에 다시 받아 확정한다(scheduler.yml). KRX 값은 저녁에 조금씩 고쳐진다 —
 18:05에 저장된 투신 합계가 다섯 날 모두 나중 값과 달랐다(12/28은 약 20억원). 그날 안에 받은 것은 다음
-실행이 한 번 더 받아 덮어쓴다: 18:30 → 23:30 → 다음 거래일 18:30. 화면에는 FINAL_HHMM 뒤에 받은 것부터
+실행이 한 번 더 받아 덮어쓴다: 18:30(못 받았으면 19:30) → 23:30 → 다음 거래일 18:30. 화면에는 FINAL_HHMM 뒤에 받은 것부터
 '확정치'로 적는다. 빠진 날도 다음 실행이 채운다.
 종가도 같다 — 다음 날 받은 [12001] 종가는 그다음 날 기준가와 맞았지만(618종목 중 617), 네이버 일봉
 종가는 정규장 종가와 조금 달랐다. 그래서 3개월 그래프의 마지막 점은 KRX 종가로 바꾼다.
@@ -88,6 +88,10 @@ _ses = requests.Session()
 _login_tried = False
 
 
+class KrxError(RuntimeError):
+    """KRX가 끝내 표를 주지 않았다."""
+
+
 def _login_once() -> bool:
     """KRX가 'LOGOUT'(로그인 필요)이라고 답했을 때만 한 번. 실패하면 다시 시도하지 않는다."""
     global _ses, _login_tried
@@ -97,7 +101,7 @@ def _login_once() -> bool:
     print("비로그인 조회가 막혀 KRX 계정으로 이어 갑니다")
     try:
         from pykrx.website.comm import webio     # import하면서 로그인한다
-        ses = webio.get_session()
+        ses = webio._session                     # get_session()은 실패하면 한 번 더 로그인한다
     except Exception as e:
         ses = None
         print(f"로그인 중 오류: {type(e).__name__}: {e}")
@@ -126,8 +130,7 @@ def _krx(bld: str, **params) -> list:
             last = f"{type(e).__name__}: {e}"
         print(f"  KRX 응답 이상 — {last}")
         time.sleep(wait)
-    print(f"::error title=개인·외국인 수급::KRX에서 받지 못했습니다 — {last}")
-    raise RuntimeError(last)
+    raise KrxError(last)
 
 
 def net_buy(day: str, investor: str) -> dict:
@@ -264,6 +267,8 @@ def run(state: str, now: datetime | None = None) -> bool:
         r = raws[d]
         if r and ("x" in r or _settled(d, r.get("t", ""))):
             continue
+        if r and d == now.date().isoformat() and not _is_final(d, stamp):
+            continue                             # 1차는 이미 받았다 — 다음은 FINAL_HHMM 뒤
         got = {}
         for kind, names in KINDS.items():
             tot = {}
@@ -340,4 +345,11 @@ def run(state: str, now: datetime | None = None) -> bool:
 if __name__ == "__main__":
     if "--state" not in sys.argv:
         sys.exit("사용법: python investor_flow.py --state <data/flow 폴더>")
-    run(sys.argv[sys.argv.index("--state") + 1])
+    try:
+        run(sys.argv[sys.argv.index("--state") + 1])
+    except KrxError as e:
+        # KRX가 러너에 따라 표 대신 다른 화면을 줄 때가 있다(2026-12-29 네 번 중 한 번). 저녁 실행이면 뒤에
+        # 다시 받을 차례가 있으니 경고만 남기고, 확정 시각 뒤까지 못 받았을 때만 빨간불(메일)을 낸다.
+        early = FIRST_HHMM <= datetime.now(KST).strftime("%H%M") < FINAL_HHMM
+        print(f"::{'warning' if early else 'error'} title=개인·외국인 수급::KRX에서 받지 못했습니다 — {e}")
+        sys.exit(0 if early else 1)
