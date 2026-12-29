@@ -118,7 +118,15 @@ def save_state(state: dict) -> None:
 
 def latest_id(sess) -> int:
     """목록 첫 페이지의 가장 큰 id. 못 읽으면 예외."""
-    r = sess.get(LIST_URL, timeout=25)
+    import time
+    # 💡 12/18·12/29 러너 IP가 잠깐 막혀 목록이 403으로 왔다(같은 실행에서 KRX도 IP 제한).
+    #    몇 번 쉬었다 다시 묻는다.
+    for wait in (0, 20, 60):
+        if wait:
+            time.sleep(wait)
+        r = sess.get(LIST_URL, timeout=25)
+        if r.status_code not in (403, 429, 502, 503):
+            break
     r.raise_for_status()
     ids = [int(x) for x in re.findall(r"/stock/report/(?:url|view)/(\d+)", r.text)]
     if not ids:
@@ -312,9 +320,18 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
 
     try:
         top = latest_id(sess)
+        state.pop("list_fail_streak", None)
     except Exception as e:
-        state["problem"] = f"목록을 못 읽었습니다: {type(e).__name__}: {e}"
-        _warn(state["problem"])
+        # 한 번 못 읽는 건 last_id가 그대로라 다음 실행이 이어 받는다 — 경고만.
+        # 두 번 연속이면 빨간불(→ 메일).
+        streak = int(state.get("list_fail_streak") or 0) + 1
+        state["list_fail_streak"] = streak
+        msg = f"목록을 못 읽었습니다({streak}회 연속): {type(e).__name__}: {e}"
+        _warn(msg)
+        if streak >= 2:
+            state["problem"] = msg
+        else:
+            state.pop("problem", None)
         save_state(state)
         return []
 
