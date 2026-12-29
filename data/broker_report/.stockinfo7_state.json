@@ -11,6 +11,7 @@
   "resolve_fail": 0,
   "missing": 0
  },
- "run_id": "52394645264",
- "backfill_done": true
+ "run_id": "52469048192",
+ "backfill_done": true,
+ "problem": "목록을 못 읽었습니다: HTTPError: 403 Client Error: Forbidden for url: https://stockinfo7.com/stock/report/list?page=0&search="
 }
