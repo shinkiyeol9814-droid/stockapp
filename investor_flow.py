@@ -10,7 +10,7 @@ KRX 정보데이터시스템 [12010] 투자자별 순매수상위종목(날짜·
   종목별로 더해 보니 시장 전체 값(index_val)과 원 단위까지 같았다(개인도 같다).
 - **로그인 없이 받는다.** 2026-12-29 실측으로 두 표 모두 비로그인으로 열린다. KRX는 같은 계정의 중복
   로그인을 끊어서, 계정을 쓰는 다른 배치(지수 PER·PBR, kosdaq-surge)와 부딪히지 않는 쪽이 낫다.
-  비로그인이 막히면 그때만 KRX_ID/KRX_PW로 한 번 로그인해 이어 간다. 실패하면 되풀이하지 않는다
+  KRX가 로그인을 요구하면(LOGOUT) 그때만 KRX_ID/KRX_PW로 한 번 로그인해 이어 간다. 실패하면 되풀이하지 않는다
   (계정 잠김 방지).
 
 ━━ 언제 ━━
@@ -39,6 +39,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+
+import requests
 
 import market_calendar
 
@@ -77,58 +79,71 @@ def _num(s) -> float:
 
 
 # ── KRX ──────────────────────────────────────────────────────────────────────
-_CRED = (os.environ.pop("KRX_ID", ""), os.environ.pop("KRX_PW", ""))   # pykrx가 import만으로 로그인하지 않게
+_URL = "https://data.krx.co.kr/comm/bldAttendant/getJsonData.cmd"
+_HDR = {"User-Agent": "Mozilla/5.0", "X-Requested-With": "XMLHttpRequest",
+        "Referer": "https://data.krx.co.kr/contents/MDC/MDI/outerLoader/index.cmd"}
+_BLD = "dbms/MDC/STAT/standard/"
+# pykrx는 import만 해도 로그인한다 — 정말 필요할 때(_login_once)만 불러온다.
+_ses = requests.Session()
 _login_tried = False
 
 
 def _login_once() -> bool:
-    """비로그인이 막혔을 때만 한 번. 실패하면 다시 시도하지 않는다."""
-    global _login_tried
-    if _login_tried or not all(_CRED):
+    """KRX가 'LOGOUT'(로그인 필요)이라고 답했을 때만 한 번. 실패하면 다시 시도하지 않는다."""
+    global _ses, _login_tried
+    if _login_tried or not (os.environ.get("KRX_ID") and os.environ.get("KRX_PW")):
         return False
     _login_tried = True
-    from pykrx.website.comm import auth
     print("비로그인 조회가 막혀 KRX 계정으로 이어 갑니다")
-    ses = auth.build_krx_session(*_CRED)
+    try:
+        from pykrx.website.comm import webio     # import하면서 로그인한다
+        ses = webio.get_session()
+    except Exception as e:
+        ses = None
+        print(f"로그인 중 오류: {type(e).__name__}: {e}")
     if ses is None:
-        print("::error title=개인·외국인 수급::KRX가 비로그인 조회를 막았고 로그인도 실패했습니다 — 계정 확인")
+        print("::error title=개인·외국인 수급::KRX가 로그인을 요구하는데 로그인에 실패했습니다 — 계정 확인")
         return False
-    auth.set_auth_session(ses)
+    _ses = ses.session
     return True
 
 
-def _krx(fn, tries: int = 3):
-    """KRX 요청 하나. 표가 비면 빈 목록, 끝내 못 받으면 예외."""
-    last = None
-    for i in range(tries):
+def _krx(bld: str, **params) -> list:
+    """KRX 표 하나를 행 목록으로. 끝내 못 받으면 KRX가 뭐라고 답했는지 담아 예외를 올린다."""
+    last = ""
+    for wait in (3, 15, 40, 0):
         try:
-            df = fn()
-            time.sleep(0.35)                     # KRX 부하 배려
-            return [] if df is None or df.empty else df.to_dict("records")
-        except Exception as e:                   # 막히면 JSON이 아닌 'LOGOUT'이 와서 여기로 온다
-            last = e
-            if i == 0 and _login_once():
-                continue
-            time.sleep(2 * (i + 1))
-    raise last
+            r = _ses.post(_URL, headers=_HDR, data={"bld": _BLD + bld, **params}, timeout=30)
+            try:
+                d = r.json()
+                time.sleep(0.35)                 # KRX 부하 배려
+                return d.get("output") or d.get("OutBlock_1") or []
+            except ValueError:
+                last = f"HTTP {r.status_code} {' '.join(r.text[:200].split())!r}"
+                if "LOGOUT" in r.text[:200] and _login_once():
+                    continue
+        except requests.RequestException as e:
+            last = f"{type(e).__name__}: {e}"
+        print(f"  KRX 응답 이상 — {last}")
+        time.sleep(wait)
+    print(f"::error title=개인·외국인 수급::KRX에서 받지 못했습니다 — {last}")
+    raise RuntimeError(last)
 
 
 def net_buy(day: str, investor: str) -> dict:
     """{코드: 순매수(원)} — 코스피+코스닥."""
-    from pykrx.website.krx.market.core import 투자자별_순매수상위종목
     ymd, out = day.replace("-", ""), {}
     for mkt, _ in _MARKETS:
-        for r in _krx(lambda: 투자자별_순매수상위종목().fetch(ymd, ymd, mkt, _INVST[investor])):
+        for r in _krx("MDCSTAT02401", strtDd=ymd, endDd=ymd, mktId=mkt, invstTpCd=_INVST[investor]):
             out[str(r["ISU_SRT_CD"]).zfill(6)] = _num(r["NETBID_TRDVAL"])
     return out
 
 
 def listing(day: str) -> dict:
     """{코드: [이름, 시장, 종가, 등락률, 시가총액(원)]}."""
-    from pykrx.website.krx.market.core import 전종목시세
     ymd, out = day.replace("-", ""), {}
     for mkt, tag in _MARKETS:
-        for r in _krx(lambda: 전종목시세().fetch(ymd, mkt)):
+        for r in _krx("MDCSTAT01501", trdDd=ymd, mktId=mkt):
             out[str(r["ISU_SRT_CD"])] = [r["ISU_ABBRV"], tag, _num(r["TDD_CLSPRC"]),
                                          _num(r["FLUC_RT"]), _num(r["MKTCAP"])]
     return out
@@ -137,7 +152,6 @@ def listing(day: str) -> dict:
 # ── 3개월 종가 (네이버 일봉 — 수정주가라 분할·증자에도 이어진다) ─────────────
 def closes(codes, start: date, end: date) -> dict:
     """{코드: [(YYYY-MM-DD, 종가), ...]}. 실패한 종목은 빠진다(화면에서 그래프만 빈다)."""
-    import requests
     ses = requests.Session()
     ses.headers["User-Agent"] = "Mozilla/5.0"
 
