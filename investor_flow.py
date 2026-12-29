@@ -1,0 +1,309 @@
+"""
+investor_flow.py — 개인·외국인 종목별 순매수 수집 (거래급증 탭 '수급' 화면의 개인 | 외국인).
+
+투신은 별도 리포 kosdaq-surge가 만든 결과를 그대로 읽는다(ui_surge). 개인·외국인은 이 앱에만
+보이게 해 달라는 요청(2026-12-29)이라 그 리포를 건드리지 않고 여기서 따로 받는다.
+
+━━ 출처 ━━
+KRX 정보데이터시스템 [12010] 투자자별 순매수상위종목(날짜·시장·투자자마다 전 종목)과 [12001] 전종목 시세.
+- 외국인 = 외국인 + 기타외국인. 매크로 탭의 '외국인합계'와 같은 뜻이다. 2026-11-16~12-28 중 다섯 날을
+  종목별로 더해 보니 시장 전체 값(index_val)과 원 단위까지 같았다(개인도 같다).
+- **로그인 없이 받는다.** 2026-12-29 실측으로 두 표 모두 비로그인으로 열린다. KRX는 같은 계정의 중복
+  로그인을 끊어서, 계정을 쓰는 다른 배치(지수 PER·PBR, kosdaq-surge)와 부딪히지 않는 쪽이 낫다.
+  비로그인이 막히면 그때만 KRX_ID/KRX_PW로 한 번 로그인해 이어 간다. 실패하면 되풀이하지 않는다
+  (계정 잠김 방지).
+
+━━ 언제 ━━
+평일 18:30에 1차, 23:30에 다시 받아 확정한다(scheduler.yml). KRX 값은 저녁에 조금씩 고쳐진다 —
+18:05에 저장된 투신 합계가 다섯 날 모두 나중 값과 달랐다(12/28은 약 20억원). 그래서 FINAL_HHMM 전에
+받은 날은 '1차'로 두고 다음 실행이 같은 날을 다시 받아 덮어쓴다. 빠진 날도 다음 실행이 채운다.
+
+━━ 저장 (batch-state 브랜치의 data/flow — main에 두면 하루 두 번 앱이 재시작한다) ━━
+  raw/{일자}.json         {"t": 받은 시각, "ind": {코드: 백만원}, "for": {...}} · 휴장이면 {"x": "휴장"}
+  {ind|for}/{일자}.json   화면이 읽는 하루치 결과
+      d 기준일, days 최근 DAYS 거래일, final 확정 여부, updated, criteria
+      stocks.{코드} = {n 이름, m 시장 K/Q, p 종가, c 등락률, cap 시총(억), net 그날 순매수(억),
+                       pct 시총 대비(%), bd 순매수한 날, sd 순매도한 날, st 연속일(+매수 / -매도),
+                       sum 누적(억), s 일별 순매수(억) 오래된 순, px 3개월 종가,
+                       l 들어가는 목록 (b 많이 산 · s 많이 판 · kb 연속 순매수 · ks 연속 순매도)}
+  index.json              {"ver", "updated", "days": [{"d", "final"}]} — 최신 일자가 앞
+
+실행: python investor_flow.py --state <batch-state 클론의 data/flow>
+"""
+import json
+import os
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+
+import market_calendar
+
+KST = timezone(timedelta(hours=9))
+VERSION = 1                 # 결과 구조나 기준을 바꾸면 올린다 — 모든 일자를 다시 만든다
+
+KINDS = {"ind": ("개인",), "for": ("외국인", "기타외국인")}
+_INVST = {"개인": 8000, "외국인": 9000, "기타외국인": 9001}
+_MARKETS = (("STK", "K"), ("KSQ", "Q"))
+
+FIRST_HHMM = "1800"         # 이 시각 뒤에야 그날 것을 받는다
+FINAL_HHMM = "2300"         # 이 시각 뒤에 받은 값이면 확정으로 친다
+DAYS = 10                   # 매수일·연속일을 세는 거래일 수 (투신과 같게)
+SHOW_DAYS = 30              # 화면에서 고를 수 있는 기준일 수 (투신과 같게)
+KEEP_RAW = 45               # 원자료 보관 일수
+
+# ── 목록에 넣는 기준 ──
+MIN_PCT = 0.3
+BIG_NET = 100
+STREAK = 3
+BUY_DAYS = 8
+SUM_PCT = 1.0
+BIG_SUM = 500
+
+
+def _num(s) -> float:
+    s = str(s).replace(",", "").strip()
+    try:
+        return float(s) if s not in ("", "-") else 0.0
+    except ValueError:
+        return 0.0
+
+
+# ── KRX ──────────────────────────────────────────────────────────────────────
+_CRED = (os.environ.pop("KRX_ID", ""), os.environ.pop("KRX_PW", ""))   # pykrx가 import만으로 로그인하지 않게
+_login_tried = False
+
+
+def _login_once() -> bool:
+    """비로그인이 막혔을 때만 한 번. 실패하면 다시 시도하지 않는다."""
+    global _login_tried
+    if _login_tried or not all(_CRED):
+        return False
+    _login_tried = True
+    from pykrx.website.comm import auth
+    print("비로그인 조회가 막혀 KRX 계정으로 이어 갑니다")
+    ses = auth.build_krx_session(*_CRED)
+    if ses is None:
+        print("::error title=개인·외국인 수급::KRX가 비로그인 조회를 막았고 로그인도 실패했습니다 — 계정 확인")
+        return False
+    auth.set_auth_session(ses)
+    return True
+
+
+def _krx(fn, tries: int = 3):
+    """KRX 요청 하나. 표가 비면 빈 목록, 끝내 못 받으면 예외."""
+    last = None
+    for i in range(tries):
+        try:
+            df = fn()
+            time.sleep(0.35)                     # KRX 부하 배려
+            return [] if df is None or df.empty else df.to_dict("records")
+        except Exception as e:                   # 막히면 JSON이 아닌 'LOGOUT'이 와서 여기로 온다
+            last = e
+            if i == 0 and _login_once():
+                continue
+            time.sleep(2 * (i + 1))
+    raise last
+
+
+def net_buy(day: str, investor: str) -> dict:
+    """{코드: 순매수(원)} — 코스피+코스닥."""
+    from pykrx.website.krx.market.core import 투자자별_순매수상위종목
+    ymd, out = day.replace("-", ""), {}
+    for mkt, _ in _MARKETS:
+        for r in _krx(lambda: 투자자별_순매수상위종목().fetch(ymd, ymd, mkt, _INVST[investor])):
+            out[str(r["ISU_SRT_CD"]).zfill(6)] = _num(r["NETBID_TRDVAL"])
+    return out
+
+
+def listing(day: str) -> dict:
+    """{코드: [이름, 시장, 종가, 등락률, 시가총액(원)]}."""
+    from pykrx.website.krx.market.core import 전종목시세
+    ymd, out = day.replace("-", ""), {}
+    for mkt, tag in _MARKETS:
+        for r in _krx(lambda: 전종목시세().fetch(ymd, mkt)):
+            out[str(r["ISU_SRT_CD"])] = [r["ISU_ABBRV"], tag, _num(r["TDD_CLSPRC"]),
+                                         _num(r["FLUC_RT"]), _num(r["MKTCAP"])]
+    return out
+
+
+# ── 3개월 종가 (네이버 일봉 — 수정주가라 분할·증자에도 이어진다) ─────────────
+def closes(codes, start: date, end: date) -> dict:
+    """{코드: [(YYYY-MM-DD, 종가), ...]}. 실패한 종목은 빠진다(화면에서 그래프만 빈다)."""
+    import requests
+    ses = requests.Session()
+    ses.headers["User-Agent"] = "Mozilla/5.0"
+
+    def one(code):
+        url = (f"https://api.stock.naver.com/chart/domestic/item/{code}/day"
+               f"?startDateTime={start:%Y%m%d}0000&endDateTime={end:%Y%m%d}2359")
+        for i in range(3):
+            try:
+                r = ses.get(url, timeout=10)
+                if r.status_code == 200:
+                    return code, [(f"{x['localDate'][:4]}-{x['localDate'][4:6]}-{x['localDate'][6:8]}",
+                                   int(x["closePrice"])) for x in r.json() if x.get("closePrice")]
+            except Exception:
+                pass
+            time.sleep(0.5 * (i + 1))
+        return code, None
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        got = {c: v for c, v in ex.map(one, sorted(codes)) if v}
+    if len(got) < len(codes):
+        print(f"3개월 종가를 못 받은 종목 {len(codes) - len(got)}/{len(codes)}")
+    return got
+
+
+# ── 결과 만들기 ──────────────────────────────────────────────────────────────
+def build(days: list, raws: dict, rows: dict, kind: str) -> dict:
+    """days 오래된 순 거래일(마지막이 기준일) → {코드: 화면용 값}."""
+    series = [raws[d].get(kind, {}) for d in days]
+    out = {}
+    for code, (name, mkt, price, chg, cap) in rows.items():
+        if cap <= 0:
+            continue
+        s = [v.get(code, 0) / 100 for v in series]            # 백만원 → 억
+        net, total = s[-1], sum(s)
+        pct, spct = net * 1e8 / cap * 100, total * 1e8 / cap * 100
+        bd, sd = sum(x > 0 for x in s), sum(x < 0 for x in s)
+        st = 0
+        for x in reversed(s):
+            if x == 0 or (st and (x > 0) != (st > 0)):
+                break
+            st += 1 if x > 0 else -1
+        big = abs(pct) >= MIN_PCT or abs(net) >= BIG_NET
+        bigsum = abs(spct) >= SUM_PCT or abs(total) >= BIG_SUM
+        l = []
+        if big:
+            l.append("b" if net > 0 else "s")
+        if bigsum and total > 0 and (st >= STREAK or bd >= BUY_DAYS):
+            l.append("kb")
+        if bigsum and total < 0 and (st <= -STREAK or sd >= BUY_DAYS):
+            l.append("ks")
+        if l:
+            out[code] = {"n": name, "m": mkt, "p": price, "c": chg, "cap": round(cap / 1e8),
+                         "net": round(net, 1), "pct": round(pct, 3), "bd": bd, "sd": sd, "st": st,
+                         "sum": round(total, 1), "s": [round(x, 1) for x in s], "l": l}
+    return out
+
+
+# ── 파일 ─────────────────────────────────────────────────────────────────────
+def _load(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _save(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(path + ".tmp", path)
+
+
+def _dated(folder) -> list:
+    if not os.path.isdir(folder):
+        return []
+    return sorted(f[:10] for f in os.listdir(folder) if f.endswith(".json") and f[:4].isdigit())
+
+
+def _is_final(day: str, taken: str) -> bool:
+    """taken 'YYYY-MM-DD HH:MM' — 그날 FINAL_HHMM 뒤이거나 다음 날 이후에 받았으면 확정."""
+    return bool(taken) and (taken[:10] > day or taken[11:16].replace(":", "") >= FINAL_HHMM)
+
+
+def _want_days(now: datetime) -> list:
+    d = now.date()
+    if not (market_calendar.is_krx_open(d) and now.strftime("%H%M") >= FIRST_HHMM):
+        d = market_calendar.previous_open_day(d)
+    out = [d]
+    while len(out) < SHOW_DAYS + DAYS:
+        out.append(market_calendar.previous_open_day(out[-1]))
+    return [x.isoformat() for x in reversed(out)]
+
+
+def run(state: str, now: datetime | None = None) -> bool:
+    """받을 게 있으면 받아 저장하고 True."""
+    now = now or datetime.now(KST)
+    stamp = now.strftime("%Y-%m-%d %H:%M")
+    want = _want_days(now)
+    raw_path = lambda d: os.path.join(state, "raw", f"{d}.json")
+    raws = {d: _load(raw_path(d)) for d in want}
+
+    changed = []
+    for d in want:
+        r = raws[d]
+        if r and ("x" in r or _is_final(d, r.get("t", ""))):
+            continue
+        got = {}
+        for kind, names in KINDS.items():
+            tot = {}
+            for nm in names:
+                for c, v in net_buy(d, nm).items():
+                    tot[c] = tot.get(c, 0) + v
+            got[kind] = {c: round(v / 1e6) for c, v in sorted(tot.items()) if round(v / 1e6)}
+        if not any(got.values()):
+            if d == want[-1] and d == now.date().isoformat():
+                print(f"::warning title=개인·외국인 수급::{d} 값이 아직 없습니다 — 다음 실행이 다시 받습니다")
+                raws[d] = None
+                continue
+            raws[d] = {"x": "휴장"}
+        else:
+            raws[d] = {"t": stamp, **got}
+            changed.append(d)
+        _save(raw_path(d), raws[d])
+        print(d, "휴장" if "x" in raws[d] else " · ".join(f"{k} {len(v)}종목" for k, v in got.items()))
+
+    opened = [d for d in want if raws[d] and "x" not in raws[d]]
+    idx = _load(os.path.join(state, "index.json")) or {}
+    fresh = idx.get("ver") == VERSION
+    have = {k: set(_dated(os.path.join(state, k))) if fresh else set() for k in KINDS}
+    show = opened[-SHOW_DAYS:]
+    # 원자료가 바뀐 날뿐 아니라 그 뒤 DAYS일도 누적·연속일이 달라진다
+    dirty = {d for c in changed for d in opened[opened.index(c):opened.index(c) + DAYS]}
+    todo = [d for d in show if d in dirty or any(d not in have[k] for k in KINDS)]
+    if not todo:
+        print(f"개인·외국인 수급 {show[-1] if show else '-'} 이미 최신")
+        return False
+
+    docs = {}
+    for d in todo:
+        rows = listing(d)
+        if len(rows) < 1500:
+            print(f"::warning title=개인·외국인 수급::{d} 시세가 {len(rows)}종목뿐이라 건너뜁니다")
+            continue
+        days = opened[:opened.index(d) + 1][-DAYS:]
+        for k in KINDS:
+            docs[(k, d)] = (days, build(days, raws, rows, k))
+    codes = {c for _, st in docs.values() for c in st}
+    px = closes(codes, date.fromisoformat(todo[0]) - timedelta(days=95), date.fromisoformat(todo[-1]))
+    crit = {"min_pct": MIN_PCT, "big_net": BIG_NET, "days": DAYS, "streak": STREAK,
+            "buy_days": BUY_DAYS, "sum_pct": SUM_PCT, "big_sum": BIG_SUM}
+    for (k, d), (days, stocks) in docs.items():
+        lo = (date.fromisoformat(d) - timedelta(days=95)).isoformat()
+        for c, x in stocks.items():
+            x["px"] = [p for dd, p in px.get(c, []) if lo <= dd <= d]
+        _save(os.path.join(state, k, f"{d}.json"),
+              {"d": d, "days": days, "final": _is_final(d, raws[d]["t"]), "updated": raws[d]["t"],
+               "criteria": crit, "stocks": stocks})
+
+    for sub, keep in (("raw", KEEP_RAW), *((k, SHOW_DAYS) for k in KINDS)):
+        for d in _dated(os.path.join(state, sub))[:-keep]:
+            os.remove(os.path.join(state, sub, f"{d}.json"))
+    ready = sorted(set.intersection(*(set(_dated(os.path.join(state, k))) for k in KINDS)), reverse=True)
+    _save(os.path.join(state, "index.json"),
+          {"ver": VERSION, "updated": stamp,
+           "days": [{"d": d, "final": _is_final(d, (raws.get(d) or {}).get("t", ""))} for d in ready]})
+    last = {k: docs.get((k, show[-1]), (None, {}))[1] for k in KINDS}
+    print(f"::notice title=개인·외국인 수급::{len(todo)}일 만듦 · 최신 {ready[0] if ready else '-'} · "
+          + " · ".join(f"{k} {len(v)}종목" for k, v in last.items()))
+    return True
+
+
+if __name__ == "__main__":
+    if "--state" not in sys.argv:
+        sys.exit("사용법: python investor_flow.py --state <data/flow 폴더>")
+    run(sys.argv[sys.argv.index("--state") + 1])

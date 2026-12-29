@@ -2,15 +2,19 @@ name: Probe investor flow
 on:
   push:
     branches: [probe/investor-flow]
+    paths-ignore: ['probe_out/**']
+permissions:
+  contents: write
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install -q pykrx
-      - run: python probe_flow.py
-      - uses: actions/upload-artifact@v4
-        with: {name: probe, path: probe_out}
+      - run: pip install -q pykrx holidays
+      - run: time python -u investor_flow.py --state probe_out
+      - run: |
+          git config user.name "GitHub Action Bot"; git config user.email "action@github.com"
+          git add -f probe_out; git commit -qm "probe 결과"; git push origin HEAD:refs/heads/probe/investor-flow-out -f
