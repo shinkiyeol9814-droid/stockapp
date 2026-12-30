@@ -5,7 +5,7 @@ value_screen.py — 저평가 종목 고르기 (거래급증 탭의 '저평가' 
 다시 계산하므로, 화면에서 기준을 바꾸면 바로 결과가 바뀐다. 배치는 재료(지표)만 모은다.
 
 ━━ 단계 ━━
-  1 위험·거래   거래정지 · 관리종목 · 투자주의환기 · 스팩 · 리츠 · 거래가 거의 없는 곳 · 재무가 없거나 묵은 곳
+  1 위험·거래   거래정지 · 관리종목(코스닥) · 투자주의환기 · 스팩 · 리츠 · 거래가 거의 없는 곳 · 재무가 없거나 묵은 곳
   2 저평가     이익(PER) · 현금(PCR = 시총 ÷ 영업현금흐름) · 재산(PBR)을 같은 업종 흑자 기업의 중앙값과 견준다
   3 함정       줄어드는 이익 · 반짝 이익 · 영업 밖 이익 · 현금이 안 들어오는 이익 · 많은 빚 · 지주사
   4 기본 체력   최근 3년 영업흑자 · 시가총액 · 거래대금
@@ -13,6 +13,8 @@ value_screen.py — 저평가 종목 고르기 (거래급증 탭의 '저평가' 
 
 ━━ 출처 ━━
 - 시세·거래대금·소속부: fdr 캐시 리포의 날짜별 CSV(krx_listing과 같은 곳). 저녁~다음 날 새벽에 올라온다.
+  ⚠️ 소속부가 관리종목을 알려 주는 건 코스닥뿐이다. 코스피 관리종목은 못 거른다 — 네이버 목록은 새 사이트로
+  옮기면서 화면 HTML에 종목이 없다(2026-12-31). 거래정지·적자·재무 미제출로 대부분 빠지긴 한다.
 - 업종: 네이버 업종 79개. KIND(KSIC) 분류는 '기타 금융업'에 지주사 106개가 몰려 있어 견줄 상대로 못 쓴다.
   그 대신 지주사를 가려내는 데 쓴다(data/listing/krx_industry.csv).
 - 손익·재무상태: DART 다중회사 주요계정(100개사씩). 최근 4개 분기 합 = 지난 사업연도 + 올해 누적 − 작년 같은 때 누적.
@@ -24,7 +26,7 @@ value_screen.py — 저평가 종목 고르기 (거래급증 탭의 '저평가' 
 ━━ 저장 (batch-state 브랜치의 data/value — main에 두면 날마다 앱이 재시작한다) ━━
   latest.json    {"ver", "asof" 시세 날짜, "made", "k": [열], "d": [[값]], "note"} — 금액은 억원
   detail.json    {종목코드: {"2025.4.CFS": [영업현금흐름, 전년 같은 때, 지배순이익, 전년 같은 때, 지배자본]}} — 억원
-  groups.json    {"industry": {코드: 업종}, "watch": [관리종목 코드]} — 네이버가 막힌 날 쓰는 지난 값
+  industry.json  {코드: 업종} — 네이버가 막힌 날 쓰는 지난 값
   picks.json     {날짜: [[코드, 이름, 점수, 종가]]} — 기본 기준으로 뽑힌 상위 PICKS개. 나중에 성과를 재려고 남긴다
 
 실행: python value_screen.py --state <batch-state 클론의 data/value>
@@ -385,7 +387,7 @@ def prices(today: date) -> tuple:
     return asof.isoformat(), out
 
 
-# ── 업종·관리종목 (네이버) ──
+# ── 업종 (네이버) ──
 def industries() -> dict:
     base = "https://m.stock.naver.com/api/stocks/industry"
     groups = _get(f"{base}?page=1&pageSize=100").json()["groups"]
@@ -403,31 +405,21 @@ def industries() -> dict:
         return {c: nm for got in ex.map(members, groups) for c, nm in got}
 
 
-def watchlist() -> list:
-    """관리종목 코드(코스피·코스닥). 시세 파일의 소속부는 코스닥만 알려 준다."""
-    r = _get("https://stock.naver.com/market/stock/kr/management")
-    r.encoding = "utf-8"
-    return sorted(set(re.findall(r'itemCode\\*"\s*:\s*\\*"([0-9A-Z]{6})', r.text)))
-
-
-def _groups(path) -> tuple:
-    """(업종, 관리종목). 못 받은 쪽은 지난번 값을 쓴다."""
+def _industry(path) -> tuple:
+    """(업종, 알림). 못 받으면 지난번 값을 쓴다."""
     old = _load(path) or {}
-    new, note = dict(old), []
-    for key, fn, least, what in (("industry", industries, 2000, "업종"), ("watch", watchlist, 20, "관리종목")):
-        try:
-            got = fn()
-            if len(got) < least:
-                raise RuntimeError(f"{len(got)}건뿐")
-            new[key] = got
-        except Exception as e:
-            print(f"::warning title=저평가::네이버 {what} 목록을 못 받아 지난 값을 씁니다 — {type(e).__name__}: {e}")
-            note.append(f"{what} 목록은 지난 값" if old.get(key) else f"{what} 목록을 못 받음")
-    if not new.get("industry"):
-        raise RuntimeError("업종 목록이 없습니다")
-    if new != old:
-        _save(path, new)
-    return new["industry"], set(new.get("watch") or []), note
+    try:
+        new = industries()
+        if len(new) < 2000:
+            raise RuntimeError(f"{len(new)}종목뿐")
+        if new != old:
+            _save(path, new)
+        return new, []
+    except Exception as e:
+        print(f"::warning title=저평가::네이버 업종을 못 받아 지난 값을 씁니다 — {type(e).__name__}: {e}")
+        if not old:
+            raise
+        return old, ["업종은 지난 값"]
 
 
 # ── DART ──
@@ -653,14 +645,11 @@ def run(state: str) -> None:
     now = datetime.now(KST)
     asof, px = prices(now.date() - timedelta(days=1) if now.hour < 18 else now.date())
     print(f"시세 {asof} · {len(px)}종목")
-    ind, watch, note = _groups(os.path.join(state, "groups.json"))
-    print(f"업종 {len(ind)}종목 · 관리종목 {len(watch)}곳 (코스피 {sum(px[c]['mkt'] == 'K' for c in watch if c in px)}곳, "
-          f"소속부로 안 코스닥 관리종목과 겹침 {sum(px[c]['flag'] == '관리종목' for c in watch if c in px)}곳)")
+    ind, note = _industry(os.path.join(state, "industry.json"))
     with open(os.path.join(_DIR, "data", "listing", "krx_industry.csv"), encoding="utf-8-sig") as f:
         ksic = {r["Code"].zfill(6): r["업종명"] for r in csv.DictReader(f)}
     for c, r in px.items():
         r["ind"] = ind.get(c, "")
-        r["flag"] = r["flag"] or ("관리종목" if c in watch else "")
         r["hold"] = (ksic.get(c) in _HOLD_KSIC or c in _HOLD_MORE or "홀딩스" in r["name"]) and r["ind"] not in FINANCE
 
     corps = {c: v[0] for c, v in get_corp_map().items() if c in px and not px[c]["flag"]}

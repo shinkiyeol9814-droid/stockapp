@@ -34,6 +34,19 @@ jobs:
       - name: Install Dependencies
         run: pip install requests pandas holidays
 
+      # DART 고유번호 목록(3.6MB)은 자주 늦는다(2026-12-31 30초 안에 못 받아 실패) — dart_batch.yml과 같은 캐시를 쓴다.
+      - name: Compute corp map cache key
+        id: corpmap_key
+        run: echo "value=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache DART corp map
+        uses: actions/cache@v4
+        with:
+          path: data/dart/corp_map.json
+          key: dart-corp-map-${{ steps.corpmap_key.outputs.value }}
+          restore-keys: |
+            dart-corp-map-
+
       - name: Run Script
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
