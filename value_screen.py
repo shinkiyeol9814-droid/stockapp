@@ -57,7 +57,7 @@ FINANCE = {"은행", "증권", "손해보험", "생명보험", "카드", "기타
 _HOLD_KSIC = {"기타 금융업", "회사 본부 및 경영 컨설팅 서비스업"}
 
 COLS = ["code", "name", "mkt", "ind", "price", "chg", "cap", "amt", "flag", "hold", "per_end",
-        "op", "op0", "np", "opy", "opq", "opq0", "cfo", "eq", "debt", "per", "pcr", "pbr", "r3", "r6"]
+        "op", "op0", "np", "opy", "opq", "opq0", "cfo", "eq", "debt", "own", "per", "pcr", "pbr", "r3", "r6"]
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -205,6 +205,8 @@ def risks(r, p) -> list:
         out.append("순이익이 영업이익보다 큼 — 영업 밖 이익 확인")
     if r["hold"]:
         out.append("지주사")
+    elif r["own"] is not None and r["own"] < 70:
+        out.append(f"순이익 중 주주 몫이 {r['own']:.0f}%뿐 — 자회사를 거느린 지주사 성격")
     if r["r6"] is not None and r["r6"] <= -30:
         out.append(f"6개월 새 주가 {r['r6']:.0f}% — 시장이 먼저 본 악재 확인")
     if r["wide"]:
@@ -380,6 +382,8 @@ def industries() -> dict:
         out, page = [], 1
         while True:
             st = _get(f"{base}/{g['no']}?page={page}&pageSize=100").json().get("stocks") or []
+            if g is groups[0] and st:
+                print("  네이버 종목 한 줄:", json.dumps(st[0], ensure_ascii=False)[:900])
             out += [(s["itemCode"], g["name"]) for s in st if s.get("stockEndType") == "stock"]
             if len(st) < 100:
                 return out
@@ -393,7 +397,10 @@ def watchlist() -> list:
     """관리종목 코드(코스피·코스닥). 시세 파일의 소속부는 코스닥만 알려 준다."""
     r = _get("https://finance.naver.com/sise/management.naver")
     r.encoding = "euc-kr"
-    return sorted(set(re.findall(r"/item/main\.naver\?code=([0-9A-Z]{6})", r.text)))
+    got = sorted(set(re.findall(r"code=([0-9A-Z]{6})\b", r.text)))
+    if not got:
+        print(f"  관리종목 화면이 바뀜: {r.url} · {len(r.text)}자 · {re.sub(r'<[^>]+>|[ \t\r\n]+', ' ', r.text)[:200]!r}")
+    return got
 
 
 def _groups(path) -> tuple:
@@ -498,13 +505,13 @@ def _cum(row, q, col):
 
 def summarize(rep: dict, due_yq: tuple) -> dict:
     """한 종목의 보고서들 → 최근 4개 분기 합 등(억원). 못 쓰면 {"per_end": 이유}."""
-    have = [yq for yq, fs in rep.items() if any("op" in f and "eq" in f for f in fs.values())]
+    have = [yq for yq, fs in rep.items() if any({"op", "eq"} <= f.keys() for f in fs.values())]
     if not have:
         return {"per_end": "재무 자료가 없거나 모자람"}
     y, q = yq = max(have)
     if yq < due_yq:
         return {"per_end": "최근 재무 보고서가 없음"}
-    fs = "CFS" if "op" in rep[yq].get("CFS", {}) else "OFS"
+    fs = next(k for k in ("CFS", "OFS") if {"op", "eq"} <= rep[yq].get(k, {}).keys())
     cur = rep[yq][fs]
     if cur["eq"]["cur"] != "KRW":
         return {"per_end": "재무제표가 외화"}
@@ -610,6 +617,7 @@ def _apply_detail(r: dict, s: dict, got: dict) -> None:
                    if now and ann and None not in (ann[i], now[i], now[i + 1]) else None) if now else None
     r["cfo"] = t(0)
     if t(2) is not None:
+        r["own"] = round(t(2) / r["np"] * 100) if r["np"] else None
         r["np"] = round(t(2), 2)
     if now and now[4]:
         r["eq"] = now[4]
@@ -642,7 +650,7 @@ def run(state: str) -> None:
     for c, r in px.items():
         r["ind"] = ind.get(c, "")
         r["flag"] = r["flag"] or ("관리종목" if c in watch else "")
-        r["hold"] = ksic.get(c) in _HOLD_KSIC and r["ind"] not in FINANCE
+        r["hold"] = (ksic.get(c) in _HOLD_KSIC or "홀딩스" in r["name"]) and r["ind"] not in FINANCE
 
     corps = {c: v[0] for c, v in get_corp_map().items() if c in px and not px[c]["flag"]}
     reps = reports(corps, now.date())
@@ -655,7 +663,7 @@ def run(state: str) -> None:
     # 현금흐름은 견줄 상대가 될 종목만: 1단계를 지난 흑자 기업, 시총 큰 순
     store = _load(os.path.join(state, "detail.json")) or {}
     cand = [c for c in sorted(px, key=lambda c: -px[c]["cap"])
-            if not px[c]["flag"] and px[c]["amt"] >= DEFAULTS["min_amt0"] and px[c]["ind"] not in FINANCE
+            if not px[c]["flag"] and px[c]["amt"] >= DEFAULTS["min_amt0"]
             and (sums[c].get("op") or 0) > 0 and (sums[c].get("np") or 0) > 0]
     todo = []
     for c in cand:
@@ -671,7 +679,7 @@ def run(state: str) -> None:
     out = []
     for c, r in sorted(px.items()):
         s = sums[c]
-        r.update({k: s.get(k) for k in ("per_end", "op", "op0", "np", "opy", "opq", "opq0", "eq", "debt")}, cfo=None)
+        r.update({k: s.get(k) for k in ("per_end", "op", "op0", "np", "opy", "opq", "opq0", "eq", "debt")}, cfo=None, own=None)
         if s.get("yq"):
             _apply_detail(r, s, store.get(c, {}))
         for k, base in (("per", "np"), ("pcr", "cfo"), ("pbr", "eq")):
