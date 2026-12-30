@@ -1,0 +1,56 @@
+name: Value Screen Batch (저평가 고르기)
+
+# 거래급증 탭 '저평가' 화면용. 시세·업종·DART 재무를 모아 batch-state 브랜치의 data/value에
+# 둔다(main 커밋 없음 = 앱 재시작 없음). 상세는 value_screen.py 머리 주석.
+on:
+  schedule:
+    - cron: '30 22 * * 1-5'  # 화~토 KST 07:30 — tick이 끊겼을 때의 예비 (평소엔 scheduler.yml이 깨운다)
+  workflow_dispatch:
+
+concurrency:
+  group: "value-screen"
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          ref: batch-state
+          path: state
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Dependencies
+        run: pip install requests pandas holidays
+
+      - name: Run Script
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: python -u value_screen.py --state state/data/value
+
+      - name: Save to batch-state (off the deploy branch)
+        working-directory: state
+        run: |
+          git config user.name "GitHub Action Bot"
+          git config user.email "action@github.com"
+          [ -d data/value ] || { echo "저장할 것이 없습니다"; exit 0; }
+          git add -A data/value
+          git commit -m "Auto-update: 저평가 고르기" || { echo "변경 없음"; exit 0; }
+          # batch-state는 실적 배치·앱·auth_probe와 같이 쓴다 — 먼저 올린 쪽이 있으면 그 위에 다시 얹는다.
+          for i in 1 2 3 4 5; do
+            git push origin HEAD:batch-state && { echo "push 성공 (시도 $i)"; exit 0; }
+            git fetch --depth 50 origin batch-state && git rebase FETCH_HEAD || git rebase --abort || true
+            sleep $((i * 5))
+          done
+          echo "::error::push 실패 - 5회 재시도 후 포기"; exit 1
