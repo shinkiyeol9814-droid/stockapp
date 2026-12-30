@@ -1,17 +1,21 @@
 {
- "last_id": 140225,
- "retry": {},
+ "last_id": 140253,
+ "retry": {
+  "140248": 1,
+  "140251": 1,
+  "140252": 1,
+  "140253": 1
+ },
  "last_run": {
-  "new": 6,
-  "have": 1,
-  "skip": 4,
-  "pdf": 1,
-  "docs": 1,
-  "fail": 0,
+  "new": 28,
+  "have": 3,
+  "skip": 11,
+  "pdf": 10,
+  "docs": 10,
+  "fail": 4,
   "resolve_fail": 0,
   "missing": 0
  },
- "run_id": "52622977474",
- "backfill_done": true,
- "problem": "목록을 못 읽었습니다: HTTPError: 403 Client Error: Forbidden for url: https://stockinfo7.com/stock/report/list?page=0&search="
+ "run_id": "52663339157",
+ "backfill_done": true
 }
