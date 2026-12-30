@@ -119,7 +119,7 @@ def save_state(state: dict) -> None:
 def latest_id(sess) -> int:
     """목록 첫 페이지의 가장 큰 id. 못 읽으면 예외."""
     import time
-    # 💡 12/18·12/29 러너 IP가 잠깐 막혀 목록이 403으로 왔다(같은 실행에서 KRX도 IP 제한).
+    # 💡 12/18·12/29·12/30 목록이 403으로 왔다(12/29엔 같은 실행에서 KRX도 IP 제한).
     #    몇 번 쉬었다 다시 묻는다.
     for wait in (0, 20, 60):
         if wait:
@@ -127,7 +127,13 @@ def latest_id(sess) -> int:
         r = sess.get(LIST_URL, timeout=25)
         if r.status_code not in (403, 429, 502, 503):
             break
-    r.raise_for_status()
+    if r.status_code != 200:
+        # 다음 수정에 쓸 단서: 누가 막았는지(서버·차단 화면 제목). 쿠키는 남기지 않는다.
+        t = re.search(r"<title>([^<]{0,80})", r.text or "", re.I)
+        srv = r.headers.get("Server", "?") if hasattr(r, "headers") else "?"
+        cf = "cf-ray" in {k.lower() for k in (r.headers or {})} if hasattr(r, "headers") else False
+        raise RuntimeError(f"목록 HTTP {r.status_code} (3번 시도, server={srv}"
+                           f"{', Cloudflare' if cf else ''}, 제목='{t.group(1).strip() if t else ''}')")
     ids = [int(x) for x in re.findall(r"/stock/report/(?:url|view)/(\d+)", r.text)]
     if not ids:
         raise RuntimeError("목록 페이지에서 id를 하나도 못 찾았습니다(페이지 모양이 바뀌었을 수 있음)")
@@ -149,15 +155,23 @@ def _cookie_values():
     return out
 
 
+def _attach_cookies(sess) -> bool:
+    """있으면 세션 쿠키를 붙인다. 도메인을 stockinfo7.com으로 묶어 증권사 PDF 요청에는 안 붙는다."""
+    vals = _cookie_values()
+    if not all(vals.values()):
+        return False
+    for name, v in vals.items():
+        sess.cookies.set(name, v, domain="stockinfo7.com", path="/")
+    return True
+
+
 def use_cookies(sess, probe_id: int) -> None:
     """세션 쿠키를 붙이고, 원문 페이지 하나를 열어 로그인된 상태인지 확인한다. 아니면 CookieProblem."""
     vals = _cookie_values()
     missing = [env for (name, env) in COOKIE_ENVS if not vals[name]]
     if missing:
         raise CookieProblem(f"로그인 쿠키가 없습니다({', '.join(missing)}). " + COOKIE_HELP)
-    for name, v in vals.items():
-        # 도메인을 stockinfo7.com으로 묶는다 — 같은 세션으로 받는 증권사 PDF 요청에는 안 붙는다.
-        sess.cookies.set(name, v, domain="stockinfo7.com", path="/")
+    _attach_cookies(sess)
     r = sess.get(SHIM_URL.format(probe_id), timeout=25, allow_redirects=False)
     loc = r.headers.get("Location", "") if hasattr(r, "headers") else ""
     if r.status_code in (301, 302, 303, 307) and "login" in loc:
@@ -318,6 +332,8 @@ def collect(extract_text, is_wanted, already_have, tmp_dir="temp_pdfs"):
     state["run_id"] = os.environ.get("GITHUB_RUN_ID", "")
     fails = {}          # 증권사 → [사유, ...]
 
+    # 💡 12/29·12/30 비로그인 목록 요청이 연달아 403 — 목록도 로그인 상태로 읽는다.
+    _attach_cookies(sess)
     try:
         top = latest_id(sess)
         state.pop("list_fail_streak", None)
