@@ -33,9 +33,10 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from ui_common import page_header, naver_link, naver_name_column
+from ui_common import fetch_state, page_header, naver_link, naver_name_column
 from ui_company import notion_grade_links, notion_grade_column, clear_notion_cache
 from ui_mobile import disable_keyboard
+from ui_value import clear_value_cache, render_value
 
 # Pages가 1순위(CDN), 실패하면 raw. 둘 다 공개 URL이라 토큰이 필요 없다.
 _SOURCES = [
@@ -76,40 +77,15 @@ def _get_day(day: str, updated: str):
     return _fetch(f"days/{day}.json")
 
 
-# 개인·외국인 수급은 이 리포의 batch-state 브랜치에 있다(investor_flow.py). raw는 CDN이 몇 분 늦어
-# 토큰이 있으면 Contents API를 먼저 쓴다 — earnings_store와 같은 이유.
-_REPO = "shinkiyeol9814-droid/stockapp"
-
-
-def _fetch_state(path: str):
-    try:
-        tok = st.secrets.get("GH_PAT") or st.secrets.get("GITHUB_TOKEN", "")
-    except Exception:            # secrets.toml이 없는 로컬
-        tok = ""
-    raw = (f"https://raw.githubusercontent.com/{_REPO}/batch-state/data/flow/{path}", {})
-    api = (f"https://api.github.com/repos/{_REPO}/contents/data/flow/{path}?ref=batch-state",
-           {"Accept": "application/vnd.github.raw", **({"Authorization": f"token {tok}"} if tok else {})})
-    last = None
-    for url, headers in ([api, raw] if tok else [raw, api]):
-        try:
-            r = requests.get(url, headers=headers, timeout=8)
-            if r.status_code == 200:
-                return r.json()
-            last = RuntimeError(f"HTTP {r.status_code}")
-        except Exception as e:
-            last = e
-    raise last
-
-
 @st.cache_data(ttl=300, show_spinner=False)
 def _get_flow_index(kind: str = "inv"):
     """수급 일자 목록 {ver, updated, days: [{d, ...}]} — 최신 일자가 앞. kind는 _FLOW의 키."""
-    return _fetch("flow/index.json") if kind == "inv" else _fetch_state("index.json")
+    return _fetch("flow/index.json") if kind == "inv" else fetch_state("flow/index.json")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _get_flow_day(day: str, updated: str, kind: str = "inv"):
-    return _fetch(f"flow/{day}.json") if kind == "inv" else _fetch_state(f"{kind}/{day}.json")
+    return _fetch(f"flow/{day}.json") if kind == "inv" else fetch_state(f"flow/{kind}/{day}.json")
 
 
 # ── 화면 조각 ────────────────────────────────────────────────────────────────
@@ -605,17 +581,21 @@ def render_surge():
         _get_day.clear()
         _get_flow_index.clear()
         _get_flow_day.clear()
+        clear_value_cache()
         clear_notion_cache()          # 노션에서 등급을 고쳤을 때 바로 반영되게
         st.rerun()
 
-    # 두 화면 — 거래대금 급증(장중 4번) / 수급(장 마감 뒤). 수급은 투신 | 개인 | 외국인으로 나뉜다.
-    view = st.segmented_control("화면", ["거래대금 급증", "수급"], default="거래대금 급증",
+    # 세 화면 — 거래대금 급증(장중 4번) / 수급(장 마감 뒤, 투신 | 개인 | 외국인) / 저평가(아침 한 번, ui_value).
+    view = st.segmented_control("화면", ["거래대금 급증", "수급", "저평가"], default="거래대금 급증",
                                 key="surge_view", label_visibility="collapsed") or "거래대금 급증"
     if view == "수급":
         kind = st.segmented_control("투자자", list(_FLOW), default="inv", key="flow_kind",
                                     format_func=lambda k: _FLOW[k]["name"],
                                     label_visibility="collapsed") or "inv"
         _render_flow(kind)
+        return
+    if view == "저평가":
+        render_value()
         return
 
     try:

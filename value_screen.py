@@ -46,6 +46,7 @@ KST = timezone(timedelta(hours=9))
 _DIR = os.path.dirname(os.path.abspath(__file__))
 VERSION = 1
 PICKS = 5                    # 최종 후보 수
+PER_IND = 2                  # 그중 같은 업종은 이만큼까지 (2026-12-31 첫 실행에서 상위 5곳이 모두 반도체 장비였다)
 MAX_CALLS = int(os.environ.get("VALUE_MAX_CALLS", "2000"))     # 한 번 실행에서 DART를 부르는 횟수
 AMT_DAYS = 20                # 평균 거래대금을 재는 거래일 수
 _UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -55,6 +56,7 @@ _UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.
 FINANCE = {"은행", "증권", "손해보험", "생명보험", "카드", "기타금융", "창업투자"}
 # KIND 업종이 이것이면서 네이버 업종이 금융이 아니면 지주사로 본다 — (주)LG·GS·HD현대·SK스퀘어 등
 _HOLD_KSIC = {"기타 금융업", "회사 본부 및 경영 컨설팅 서비스업"}
+_HOLD_MORE = {"000210"}      # KIND가 사업회사로 적는 지주사: DL
 
 COLS = ["code", "name", "mkt", "ind", "price", "chg", "cap", "amt", "flag", "hold", "per_end",
         "op", "op0", "np", "opy", "opq", "opq0", "cfo", "eq", "debt", "own", "per", "pcr", "pbr", "r3", "r6"]
@@ -206,9 +208,9 @@ def risks(r, p) -> list:
     if r["hold"]:
         out.append("지주사")
     elif r["own"] is not None and r["own"] < 70:
-        out.append(f"순이익 중 주주 몫이 {r['own']:.0f}%뿐 — 자회사를 거느린 지주사 성격")
+        out.append(f"순이익의 {r['own']:.0f}%만 이 회사 주주 몫 (나머지는 자회사의 다른 주주 몫)")
     if r["r6"] is not None and r["r6"] <= -30:
-        out.append(f"6개월 새 주가 {r['r6']:.0f}% — 시장이 먼저 본 악재 확인")
+        out.append(f"6개월 새 주가 {r['r6']:.0f}% — 내린 까닭 확인")
     if r["wide"]:
         out.append("견줄 업종 기업이 적어 시장 전체와 견줌")
     if r["amt"] < 10:
@@ -277,6 +279,16 @@ def screen(rows: list, params: dict | None = None) -> dict:
         r.update(score(r), why=reason(r), risk=risks(r, p), g=_growth(r), roe=r["np"] / r["eq"] * 100)
     s4.sort(key=lambda r: (-r["score"], r["code"]))
     return {"n": [len(rows), len(s1), len(s2), len(s3), len(s4)], "drop": drop, "out": s4}
+
+
+def top(out: list) -> list:
+    """최종 후보 — 점수순으로 PICKS곳. 한 업종이 다 차지하지 않게 업종마다 PER_IND곳까지만."""
+    got, n = [], {}
+    for r in out:
+        if n.get(r["ind"], 0) < PER_IND:
+            n[r["ind"]] = n.get(r["ind"], 0) + 1
+            got.append(r)
+    return got[:PICKS]
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -382,8 +394,6 @@ def industries() -> dict:
         out, page = [], 1
         while True:
             st = _get(f"{base}/{g['no']}?page={page}&pageSize=100").json().get("stocks") or []
-            if g is groups[0] and st:
-                print("  네이버 종목 한 줄:", json.dumps(st[0], ensure_ascii=False)[:900])
             out += [(s["itemCode"], g["name"]) for s in st if s.get("stockEndType") == "stock"]
             if len(st) < 100:
                 return out
@@ -395,12 +405,9 @@ def industries() -> dict:
 
 def watchlist() -> list:
     """관리종목 코드(코스피·코스닥). 시세 파일의 소속부는 코스닥만 알려 준다."""
-    r = _get("https://finance.naver.com/sise/management.naver")
-    r.encoding = "euc-kr"
-    got = sorted(set(re.findall(r"code=([0-9A-Z]{6})\b", r.text)))
-    if not got:
-        print(f"  관리종목 화면이 바뀜: {r.url} · {len(r.text)}자 · {re.sub(r'<[^>]+>|[ \t\r\n]+', ' ', r.text)[:200]!r}")
-    return got
+    r = _get("https://stock.naver.com/market/stock/kr/management")
+    r.encoding = "utf-8"
+    return sorted(set(re.findall(r'itemCode\\*"\s*:\s*\\*"([0-9A-Z]{6})', r.text)))
 
 
 def _groups(path) -> tuple:
@@ -415,7 +422,7 @@ def _groups(path) -> tuple:
             new[key] = got
         except Exception as e:
             print(f"::warning title=저평가::네이버 {what} 목록을 못 받아 지난 값을 씁니다 — {type(e).__name__}: {e}")
-            note.append(f"{what} 목록은 지난 값")
+            note.append(f"{what} 목록은 지난 값" if old.get(key) else f"{what} 목록을 못 받음")
     if not new.get("industry"):
         raise RuntimeError("업종 목록이 없습니다")
     if new != old:
@@ -527,9 +534,11 @@ def summarize(rep: dict, due_yq: tuple) -> dict:
             return amt(cur.get(k)), amt(cur.get(k), "frmtrm")
         ann = g(y - 1, 4, k)
         now, was = _cum(cur.get(k), q, "thstrm"), _cum(cur.get(k), q, "frmtrm")
-        was2 = _cum(g(y - 1, q, k), q, "frmtrm")
-        a, b = amt(ann), amt(ann, "frmtrm")
-        t = a + now - was if None not in (a, now, was) else None
+        # 작년 4분기 = 작년 연간 - '작년에 낸' 보고서의 누적. 올해 보고서에 다시 적힌 작년 값(was)은 사업을 접으면
+        # 고쳐 적혀 연간 값과 기준이 다르다(2026-12-31 Stkler와 대조: 삼양홀딩스 1,046억 ↔ 898억).
+        first, was2 = _cum(g(y - 1, q, k), q, "thstrm"), _cum(g(y - 1, q, k), q, "frmtrm")
+        a, b, first = amt(ann), amt(ann, "frmtrm"), was if first is None else first
+        t = a + now - first if None not in (a, now, first) else None
         return t, (b + was - was2 if None not in (b, was, was2) else None)
 
     def quarter(yy, qq):
@@ -645,12 +654,14 @@ def run(state: str) -> None:
     asof, px = prices(now.date() - timedelta(days=1) if now.hour < 18 else now.date())
     print(f"시세 {asof} · {len(px)}종목")
     ind, watch, note = _groups(os.path.join(state, "groups.json"))
+    print(f"업종 {len(ind)}종목 · 관리종목 {len(watch)}곳 (코스피 {sum(px[c]['mkt'] == 'K' for c in watch if c in px)}곳, "
+          f"소속부로 안 코스닥 관리종목과 겹침 {sum(px[c]['flag'] == '관리종목' for c in watch if c in px)}곳)")
     with open(os.path.join(_DIR, "data", "listing", "krx_industry.csv"), encoding="utf-8-sig") as f:
         ksic = {r["Code"].zfill(6): r["업종명"] for r in csv.DictReader(f)}
     for c, r in px.items():
         r["ind"] = ind.get(c, "")
         r["flag"] = r["flag"] or ("관리종목" if c in watch else "")
-        r["hold"] = (ksic.get(c) in _HOLD_KSIC or "홀딩스" in r["name"]) and r["ind"] not in FINANCE
+        r["hold"] = (ksic.get(c) in _HOLD_KSIC or c in _HOLD_MORE or "홀딩스" in r["name"]) and r["ind"] not in FINANCE
 
     corps = {c: v[0] for c, v in get_corp_map().items() if c in px and not px[c]["flag"]}
     reps = reports(corps, now.date())
@@ -690,15 +701,15 @@ def run(state: str) -> None:
     _save(os.path.join(state, "latest.json"), doc)
 
     res = screen(rows_of(doc))
-    top = res["out"][:PICKS]
+    best = top(res["out"])
     path = os.path.join(state, "picks.json")
-    _save(path, {**(_load(path) or {}), asof: [[r["code"], r["name"], r["score"], r["price"]] for r in top]})
+    _save(path, {**(_load(path) or {}), asof: [[r["code"], r["name"], r["score"], r["price"]] for r in best]})
     print("남은 종목:", " → ".join(map(str, res["n"])))
     for st, dr in zip(STAGES[1:], res["drop"]):
         print(f"  {st}:", ", ".join(f"{k} {v}" for k, v in sorted(dr.items(), key=lambda x: -x[1])))
     for r in res["out"][:20]:
         print(f"  {r['score']:5.1f} {r['name']} [{r['ind']}] {r['why']} | {'; '.join(r['risk'])}")
-    print(f"::notice title=저평가::{asof} · {' → '.join(map(str, res['n']))} · DART {calls}회 · " + ", ".join(r["name"] for r in top))
+    print(f"::notice title=저평가::{asof} · {' → '.join(map(str, res['n']))} · DART {calls}회 · " + ", ".join(r["name"] for r in best))
 
 
 if __name__ == "__main__":

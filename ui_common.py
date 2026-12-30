@@ -14,8 +14,36 @@ import re
 import threading
 import time
 
+import requests
 import streamlit as st
 from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+
+
+# ── batch-state 브랜치의 data/ 읽기 ──────────────────────────────────────────
+# 배치 결과를 main에 두면 커밋마다 앱이 재시작해서 batch-state에 둔다(수급 data/flow, 저평가 data/value).
+# raw는 CDN이 몇 분 늦어 토큰이 있으면 Contents API를 먼저 쓴다 — earnings_store와 같은 이유.
+_REPO = "shinkiyeol9814-droid/stockapp"
+
+
+def fetch_state(path: str):
+    """batch-state의 data/{path} JSON. 못 받으면 예외."""
+    try:
+        tok = st.secrets.get("GH_PAT") or st.secrets.get("GITHUB_TOKEN", "")
+    except Exception:            # secrets.toml이 없는 로컬
+        tok = ""
+    raw = (f"https://raw.githubusercontent.com/{_REPO}/batch-state/data/{path}", {})
+    api = (f"https://api.github.com/repos/{_REPO}/contents/data/{path}?ref=batch-state",
+           {"Accept": "application/vnd.github.raw", **({"Authorization": f"token {tok}"} if tok else {})})
+    last = None
+    for url, headers in ([api, raw] if tok else [raw, api]):
+        try:
+            r = requests.get(url, headers=headers, timeout=8)
+            if r.status_code == 200:
+                return r.json()
+            last = RuntimeError(f"HTTP {r.status_code}")
+        except Exception as e:
+            last = e
+    raise last
 
 
 # ── 종목명 → 네이버 금융 링크 ────────────────────────────────────────────────
