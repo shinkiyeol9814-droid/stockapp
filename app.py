@@ -390,6 +390,75 @@ components.html("""
 </script>
 """, height=0)
 
+# ==========================================
+# 휴대폰에서 'CONNECTING'이 오래 떠 있는 문제(2026-12-30). 끊긴 뒤의 재연결 시도가 응답 없이 멈추면
+# Streamlit은 안드로이드에서 60초(그 외 15초), 그 앞의 서버 확인(ping)은 15초를 기다린 뒤에야 다시 시도한다.
+# 평소 연결은 0.2초면 되므로, 멈춘 시도를 4초(→8→16초, 그다음은 원래대로)에 끊어 바로 다시 시도하게 한다.
+# 화면으로 돌아왔거나 통신이 다시 붙었는데 그 전에 시작한 시도가 남아 있으면 1.5초만 더 기다린다.
+# Streamlit에 이 시간을 바꾸는 설정이 없어 브라우저의 WebSocket·fetch를 감싼다 — _stcore 주소만 건드린다.
+# 이 iframe은 다시 그려질 수 있어서, 코드는 앱 문서에 <script>로 심고 한 번만 설치한다.
+# ==========================================
+components.html("""
+<script>
+(function() {
+    function install() {
+        if (window.__stkReconnect) return;
+        var LIMITS = [4000, 8000, 16000], fails = 0, lastCut = 0, nudge = 0;
+        window.__stkReconnect = {cuts: 0};
+        function wake() {
+            if (document.visibilityState === 'visible') { nudge = Date.now(); fails = 0; }
+        }
+        document.addEventListener('visibilitychange', wake);
+        window.addEventListener('online', wake);
+        // pending()이 참인 채로 한도를 넘기면 cut()
+        function watch(pending, cut) {
+            var born = Date.now(), limit = LIMITS[fails];
+            var timer = setInterval(function() {
+                if (!pending()) { clearInterval(timer); return; }
+                if (document.visibilityState !== 'visible') return;
+                var now = Date.now();
+                var stale = born < nudge && now - nudge >= 1500;
+                if (!stale && !(limit && now - born >= limit)) return;
+                clearInterval(timer);
+                if (now - lastCut > 1000) fails += 1;   // ping은 요청 두 개가 한 번의 시도다
+                lastCut = now;
+                window.__stkReconnect.cuts += 1;
+                cut();
+            }, 250);
+        }
+        window.WebSocket = new Proxy(window.WebSocket, {
+            construct: function(target, args) {
+                var ws = Reflect.construct(target, args);
+                if (String(args[0]).indexOf('/_stcore/stream') >= 0) {
+                    ws.addEventListener('open', function() { fails = 0; });
+                    watch(function() { return ws.readyState === 0; }, function() { ws.close(); });
+                }
+                return ws;
+            }
+        });
+        var realFetch = window.fetch;
+        window.fetch = function(input, init) {
+            if (typeof input !== 'string' && !(input instanceof URL)
+                || !/[/]_stcore[/](health|host-config)$/.test(String(input))) {
+                return realFetch.apply(window, arguments);
+            }
+            var ctl = new AbortController(), done = false, outer = init && init.signal;
+            if (outer) outer.addEventListener('abort', function() { ctl.abort(); });
+            watch(function() { return !done; }, function() { ctl.abort(); });
+            return realFetch.call(window, input, Object.assign({}, init, {signal: ctl.signal}))
+                .finally(function() { done = true; });
+        };
+    }
+    try {
+        var doc = window.parent.document, s = doc.createElement('script');
+        s.textContent = '(' + install.toString() + ')();';
+        doc.head.appendChild(s);
+        s.remove();
+    } catch (e) {}
+})();
+</script>
+""", height=0)
+
 # 강제 다크모드 옵트아웃을 바깥 문서(앱을 감싼 프레임)에도 건다.
 # 위 CSS는 앱 iframe 안에만 닿는데, 브라우저는 최상위 문서 기준으로 반전 여부를
 # 판단하므로 거기에도 선언이 있어야 한다.
