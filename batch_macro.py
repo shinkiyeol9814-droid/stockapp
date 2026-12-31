@@ -825,6 +825,23 @@ def _check(name: str, path: str, allow: int, today: date) -> str | None:
     return None
 
 
+def _year_file(folder: str, today: date) -> str:
+    """
+    연도별 파일(비교 차트·지수 PER·PBR) 중 점검할 것. 보통은 올해 파일이다.
+
+    💡 **1월 초에는 올해 파일이 아직 없는 게 정상이다.** 첫 거래일 데이터가 들어와야 생긴다
+    (2027-01-01 01:56 KST 실행이 '2027.json 없음' 2건으로 빨간불 — 신정 휴장이라 KRX·미국 모두
+    데이터가 없었다). 그래서 1월에 올해 파일이 비어 있으면 작년 파일로 날짜 점검을 한다.
+    허용 일수는 그대로라, 연말 이후 진짜로 멈췄으면 똑같이 빨간불이 된다.
+    """
+    cur = os.path.join(folder, f"{today.year}.json")
+    if today.month == 1 and _latest_ms(_read_any(cur)) is None:
+        prev = os.path.join(folder, f"{today.year - 1}.json")
+        if _latest_ms(_read_any(prev)) is not None:
+            return prev
+    return cur
+
+
 def audit_freshness() -> list[str]:
     today = datetime.now(KST).date()
     problems = [p for p in (_check(n, pa, a, today) for n, pa, a in _FRESHNESS) if p]
@@ -836,7 +853,7 @@ def audit_freshness() -> list[str]:
 
     # 비교 차트(S&P·미국채 10년)는 연도별 파일 — 올해 것을 본다.
     p = _check("비교 차트(S&P·금리)",
-               os.path.join(_COMPARE_DIR, f"{today.year}.json"), 6, today)
+               _year_file(_COMPARE_DIR, today), 6, today)
     if p:
         problems.append(p)
 
@@ -855,7 +872,7 @@ def audit_freshness() -> list[str]:
         except ValueError:
             problems.append(f"섹터 등락률: 파일명이 날짜가 아닙니다 ({days[-1]})")
 
-    iv = os.path.join(_MACRO_DIR, "index_val", f"{today.year}.json")
+    iv = _year_file(os.path.join(_MACRO_DIR, "index_val"), today)
     p = _check("지수 PER·PBR", iv, 10, today)
     if p:
         problems.append(p)
